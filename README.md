@@ -166,7 +166,7 @@ Linux 沙箱无法产出 iOS dylib，交叉编译统一在 CI 完成。
 - **BepInEx/IOS 侧载跑原版 nebula.dll + Harmony**：启动占位文本「Nebula 核心正在初始化...」→ BepInEx 接管就绪后销毁 → 交还原版 StateMachine 加载动画（完美视觉过渡）。
 - **CIFS 默认开启**：大小写不敏感路径解析，确保模组贴图正确加载（含负向缓存防死锁）。
 - **14 项业务级崩溃防御**：8 字节对齐校验、Hook 段保护（拒改带签名 `__TEXT`）、dlopen 句柄缓存、进 BepInEx 前强制 GC + 500MB 硬顶看门狗、主线程 IO 异步、日志限流降级、Missing Method 兜底、UI 层级/触控接管等。
-- **CI 双 workflow**：`build-ios.yml` 产出 `nebula-mono-host-ios` artifact（含 `libnebula_standard.dylib`）；`build.yml` macOS 冒烟 + loader 交叉编译。
+- **CI 双 workflow**：`build-ios.yml` 产出 `nebula-il2cpp-host-ios` artifact（含 `libnebula_standard.dylib`）；`build.yml` macOS 冒烟 + loader 交叉编译。
 
 剩余（需真机，沙箱无法代劳）：按真实方法地址补全 config → 注入 dylib 到 IPA → iPad 实测联机与职业/技能渲染。
 
