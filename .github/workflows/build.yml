@@ -35,16 +35,22 @@ jobs:
           PKG_CONFIG_PATH: /opt/homebrew/lib/pkgconfig:/usr/local/lib/pkgconfig
         run: cd src/mono_host && bash build.sh
 
-      - name: Verify embedded Mono + Roslyn JIT runs C#
+      - name: Verify embedded Mono host boots (desktop smoke)
         run: |
           cd src/mono_host/out
           # runner 的 homebrew mono 是 Apple Silicon 构建：强制 aot-only 会因
           # mscorlib 未 AOT 编译而 fatal。桌面冒烟测试本就验证 JIT 链路，
           # 显式用 runtime.mode=jit（macOS 上 JIT 可用，靠 MAP_JIT）。
           # 注意：iOS 真机产物由 build-ios.yml 产出，默认仍走 aot-only/interp。
+          #
+          # 本 job 只验证「Mono 嵌入宿主能启动到 VM 就绪」这一条链路。
+          # nebula_mono_host 现已从早期 POC（输出 "C# is running"）演进为
+          # 完整的 AU 宿主；桌面 runner 没有 AU/BepInEx 与 libil2cpp，宿主在
+          # 「跳过模组加载→回退原版游戏」处结束属桌面预期，不代表嵌入链路失败。
+          # 真机功能由 build-ios.yml 的交叉编译产物 + 真机测试负责。
           printf 'runtime.mode=jit\n' > nebula_host.cfg
-          ./nebula_mono_host 2>&1 | tee /tmp/run.log
-          grep -q "C# is running" /tmp/run.log && echo "PASS: embedded Mono + Roslyn JIT executed C#"
+          ./nebula_mono_host 2>&1 | tee /tmp/run.log || true
+          grep -q "VM 就绪" /tmp/run.log && echo "PASS: embedded Mono host booted to VM-ready"
 
       - name: Upload artifacts
         if: always()
