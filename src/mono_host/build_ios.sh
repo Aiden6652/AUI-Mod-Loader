@@ -551,6 +551,30 @@ else
   echo "   [R206] ✗ 缺 dotnet，无法 patch enum override，拒绝产出" >&2; exit 1
 fi
 
+# [R207] 禁用两个在 iOS arm64 上 detour 错位的元数据 hook（真机 BUILD=640e909 崩溃根治）。
+#   真机 R206 崩溃栈语义铁证：查字段名 il2cpp_class_get_field_from_name 竟触发
+#     Class_GetFieldDefaultValue_Hook -> MetadataCache_GetTypeInfoFromTypeDefinitionIndex_Hook
+#     -> wrapper_native 坏环 SIGSEGV；两 hook 的 Original trampoline 同指 0x14ed9c070。
+#   根因：这俩 hook 靠 XREF/ICall 扫描定位 target，iOS arm64 上(Iced x86 解码器解不出
+#     ARM64，R136 已证)定位错地址 -> detour 写坏 native 入口 -> 元数据查询跳坏环。
+#   R206 让走 Original 反而把执行流送进坏环。
+#   修法：patch InjectorHelpers.Setup 把这俩 hook 的 callvirt ApplyHook -> pop（栈中立），
+#     不装坏 detour；这俩是"注入 enum 类型"元数据增强，AU 游戏自带类不用，il2cpp 原生
+#     元数据查询直连正确实现。PC/Win 不在构建链 patch，零变化。幂等+原子写回+数量断言。
+if command -v dotnet >/dev/null 2>&1; then
+  D207_PROJ="$ROOT/../../tools/patch_disable_bad_hooks/patch_disable_bad_hooks.csproj"
+  IIR207="$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
+  if [ -f "$D207_PROJ" ] && [ -f "$IIR207" ]; then
+    echo "   [R207] 禁用 2 个错位 detour hook 的 ApplyHook（-> pop，幂等）..."
+    dotnet run --project "$D207_PROJ" -c Release -- "$IIR207" || \
+      { echo "   [R207] ✗ 补丁失败，拒绝产出会崩的包" >&2; exit 1; }
+  else
+    echo "   [R207] ✗ 找不到 $D207_PROJ 或 $IIR207，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R207] ✗ 缺 dotnet，无法禁用坏 hook，拒绝产出" >&2; exit 1
+fi
+
 # [R132] 根治 NOS 加载最后一崩 UnityAction`2.cctor -> get_TypeHandle(null) NRE。
 #   真机 R130/R131：PatchAll 跑满 seq=163 ok=160（detour 已健康），但 NOS 加载崩在
 #     SceneManager.get_sceneLoaded() -> Il2CppObjectPool.Get<UnityAction`2>
