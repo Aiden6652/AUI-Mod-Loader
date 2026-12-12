@@ -951,7 +951,8 @@ new = ("mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)\n"
        +T+T+T+"int _r197_bad = 0;\n"
        +T+T+T+'if (!strcmp (_r197ns, "UnityEngine") && !strcmp (_r197cn, "Object")) _r197_bad = 1;\n'
        +T+T+T+'if (!strcmp (_r197ns, "Il2CppSystem") && !strcmp (_r197cn, "Object")) _r197_bad = 1;\n'
-       +T+T+T+'if (!strcmp (_r197ns, "Il2CppSystem") && !strcmp (_r197cn, "Type")) _r197_bad = 1;\n'
+       +T+T+T+'/* [R208] Il2CppSystem.Type 移出 SKIP: R207拆坏hook环+R205修image映射后活锁前提已消失;\n'
+       +T+T+T+'   继续SKIP会使其 NativeClassPtr=0 -> Il2CppReferenceArray<Type>断言崩。放开执行设指针。 */\n'
        +T+T+T+"if (_r197_bad) {\n"
        +T+T+T+'fprintf (stderr, "[Nebula][R197] SKIP bad-chain cctor %s.%s\\n", _r197ns, _r197cn); fflush (stderr);\n'
        +T+T+T+"vtable->initialized = TRUE;\n"
@@ -1025,10 +1026,14 @@ new = (T+"vtable = mono_class_vtable_checked (klass, error);\n"
        +T+T+'int _r130_allow = _r205_full; /* R205: 默认放行，不再默认 DEFER */\n'
        +T+T+"(void)_r130_ns; /* R205: Scene 白名单已废，避免 -Werror unused */\n"
        +T+T+'if (_r205_full && _r130cname) {\n'
-       +T+T+T+'/* 坏链黑名单：这3类放行会触发 iOS JIT 内部 class_init_full 活锁(R195 铁证)，保留 DEFER。\n'
+       +T       +T+T+'/* [R208] 坏链黑名单：放行会触发 iOS JIT 内部 class_init_full 活锁(R195 铁证)。\n'
+       +T+T+T+'   R208: Il2CppSystem.Type 移出黑名单——R195 活锁前提(坏hook环 image映射断裂)已被\n'
+       +T+T+T+'   R207(拆坏detour)+R205(image别名映射)修复; 保留它DEFER反致CPS<Il2CppSystem.Type>\n'
+       +T+T+T+'   .NativeClassPtr=0 -> Il2CppReferenceArray<Il2CppSystem.Type>断言崩 ->\n'
+       +T+T+T+'   AsyncOperationHandle`1.cctor TypeInitializationException -> NebulaLoader patch中止seq=83。\n'
+       +T+T+T+'   Type.cctor 首条即 GetIl2CppClass("mscorlib.dll","System","Type")设NativeClassPtr,放行即补齐。\n'
        +T+T+T+'   注意：绝不能 DEFER 泛型类——CPS`1(NebulaResolveImageName 配套)必须执行才能设 NativeClassPtr；\n'
        +T+T+T+'   UnityAction`2 等泛型坏链已由 R132/R134 IL patch 单点修复，可安全放行。 */\n'
-       +T+T+T+'if (!strcmp (_r130cname, "Il2CppSystem.Type")) _r130_allow = 0;\n'
        +T+T+T+'if (!strcmp (_r130cname, "Il2CppSystem.Object")) _r130_allow = 0;\n'
        +T+T+T+'if (!strcmp (_r130cname, "UnityEngine.Object")) _r130_allow = 0;\n'
        +T+T+"}\n"
