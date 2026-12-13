@@ -679,6 +679,26 @@ if command -v dotnet >/dev/null 2>&1; then
     echo "   [R135] ✗ 找不到 $D135_PROJ 或 $IIR134，拒绝产出" >&2; exit 1
   fi
 
+  # [R209] 真修音乐桥 AddComponent<T> 泛型 MethodInfoStore cctor 的 NRE（大厅没声音）。
+  #   真机 R208(BUILD=b399f49)：AudioBridgePlugin.Load() -> AddComponent<BridgeRunner>() ->
+  #     MethodInfoStoreGeneric_AddComponent_Public_T_0`1<BridgeRunner>..cctor() ->
+  #     CPS<T>.NativeClassPtr=0(注入未完成) -> internal_from_handle(0)=null -> MakeGenericMethod=null
+  #     -> Il2CppObjectBaseToPtrNotNull(null) NRE -> 插件 Load 中断 -> BridgeRunner 没挂上 -> 无音乐。
+  #   修法：cctor 入口插 early-return guard——CPS<T>.NativeClassPtr==0 则 Pointer=0 干净返回，
+  #     整段 native 链(Il2CppObjectBaseToPtrNotNull/il2cpp_method_get_from_reflection)不碰；
+  #     指针有效则原样走。跨版本/设备/iOS·不碰用户模组·幂等·锚点断言(泛型参数T的CPS)+栈中立。
+  #   注：不能用 ToPtr(null-safe) 简单替换——Pointer=0 会流进 il2cpp_method_get_from_reflection(0)
+  #     的原生透传分支,把托管 NRE 换成潜在 native 崩。
+  #   操作 UCM134=UnityEngine.CoreModule.dll，与 R132/R134-A 同文件不同方法，须在其后、blob 打包前。
+  D209_PROJ="$ROOT/../../tools/patch_addcomponent_cctor/patch_addcomponent_cctor.csproj"
+  if [ -f "$D209_PROJ" ] && [ -f "$UCM134" ]; then
+    echo "   [R209] AddComponent<T> cctor early-return guard（修音乐桥 NRE，幂等）..."
+    dotnet run --project "$D209_PROJ" -c Release -- "$UCM134" || \
+      { echo "   [R209] ✗ AddComponent cctor 补丁失败/锚点校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R209] ✗ 找不到 $D209_PROJ 或 $UCM134，拒绝产出" >&2; exit 1
+  fi
+
   # [R169] 0降级真修：根治 Il2CppException.BuildMessage 空指针 SIGSEGV（iOS/mono 跨版本/设备通用）。
   #   真机 R167 抓栈铁证 T0b=SIGSEGV，pc ldr x1,[x1] x1=0，cctor 末行 Il2CppInterop.Runtime.Il2CppException。
   #   BuildMessage 反编译实证：il2cpp_format_exception 拿到真实消息后，还 new Il2CppSystem.Exception +

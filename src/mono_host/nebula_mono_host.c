@@ -2622,7 +2622,8 @@ static void neb_jit_trap(int sig, siginfo_t *si, void *ucv)
             kern_return_t kr152 = vm_region_64(mach_task_self(), &a152, &sz152,
                                     VM_REGION_BASIC_INFO_64,
                                     (vm_region_info_t)&bi152, &cnt152, &obj152);
-            if (kr152 == KERN_SUCCESS && a152 == pg152)
+            /* [R209] 同 R158: vm_region_64 返回 a 是 region 起点,判 pg∈[a,a+sz) 而非 a==pg */
+            if (kr152 == KERN_SUCCESS && pg152 >= a152 && pg152 < a152 + sz152)
                 fprintf(g_logfp,
                         "   [R152] fault页=%p prot=0x%x max=0x%x share=%d size=0x%llx R=%d X=%d\n",
                         (void *)pg152, bi152.protection, bi152.max_protection,
@@ -2630,7 +2631,7 @@ static void neb_jit_trap(int sig, siginfo_t *si, void *ucv)
                         !!(bi152.protection & VM_PROT_READ),
                         !!(bi152.protection & VM_PROT_EXECUTE));
             else
-                fprintf(g_logfp, "   [R152] fault页=%p vm_region_64 失败 kr=%d 或 base不符(a=%p)\n",
+                fprintf(g_logfp, "   [R152] fault页=%p vm_region_64 未覆盖 kr=%d a=%p\n",
                         (void *)pg152, (int)kr152, (void *)a152);
         }
         fflush(g_logfp);
@@ -2697,15 +2698,20 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         mach_port_t obj = MACH_PORT_NULL;
         kern_return_t kr = vm_region_64(mach_task_self(), &a, &sz,
                              VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &obj);
-        if (kr == KERN_SUCCESS && a == pg)
+        /* [R209] 修判据：vm_region_64 返回的 a 是【包含 pg 的 region 起始地址】，
+           fault 页 pg 几乎总落在 region 中间，a==pg 极少成立。旧判据把 kr=0
+           (KERN_SUCCESS) 误报成 "失败 kr=0"，把崩页 prot/max/R/W/X 全丢了
+           (真机 R208: [R158] fault页=0x1fe294000 vm_region_64 失败 kr=0)。
+           正确判据：kr==SUCCESS 且 pg ∈ [a, a+sz) —— 此时 bi 就是该 region 权限。 */
+        if (kr == KERN_SUCCESS && pg >= a && pg < a + sz)
             fprintf(g_logfp,
-                    "[R158] fault页=0x%lx prot=0x%x max=0x%x share=%d R=%d W=%d X=%d sig=%d\n",
+                    "[R158] fault页=0x%lx prot=0x%x max=0x%x share=%d R=%d W=%d X=%d size=0x%lx sig=%d\n",
                     (unsigned long)pg, bi.protection, bi.max_protection, bi.shared,
                     !!(bi.protection & VM_PROT_READ), !!(bi.protection & VM_PROT_WRITE),
-                    !!(bi.protection & VM_PROT_EXECUTE), sig);
+                    !!(bi.protection & VM_PROT_EXECUTE), (unsigned long)sz, sig);
         else
-            fprintf(g_logfp, "[R158] fault页=0x%lx vm_region_64 失败 kr=%d\n",
-                    (unsigned long)pg, (int)kr);
+            fprintf(g_logfp, "[R158] fault页=0x%lx vm_region_64 未覆盖 kr=%d a=0x%lx sz=0x%lx sig=%d\n",
+                    (unsigned long)pg, (int)kr, (unsigned long)a, (unsigned long)sz, sig);
         fflush(g_logfp);
     }
     /* 链式：转给 mono 原 handler，保持其 native stacktrace 报告不变。 */
