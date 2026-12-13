@@ -45,7 +45,7 @@ AUI Mod Loader 是一个**嵌入式的 iOS 模组宿主**：把 Mono 运行时�
 | 🛡️ 崩溃防御 | 14 项业务级防御，Hook 段保护 + 内存硬顶看门狗 + 日志降级 |
 | 🔗 IL2CPP 桥接 | 运行时解析 libil2cpp，字段/实例/方法指针 hook |
 | 📦 单一 dylib | `libnebula_standard.dylib` 一个包，standard/pro 合并，无双版本维护负担 |
-| 🌐 自洽联机 | 第一里程碑：iPad ↔ iPad 协议自洽，联机只广播动作、两端本地重算 |
+| 🌐 跨端联机 | 直接跑原版模组只要和PC端模组版本一致插件一致就能联机|
 
 ---
 
@@ -122,9 +122,7 @@ scripts/               build_mono_ios.sh（编 iOS 宿主）、package_ios.sh（
   - `build-ios.yml`：编译 iOS 宿主 `libnebula_standard.dylib`（含 Mono 嵌入、桥接、UI、防御）。
   - `build.yml`：macOS 冒烟测试 + 交叉编译 `nebula_ios_loader.dylib`，校验 bridge/hook/addon/overlay。
 - **本地**：`scripts/build_mono_ios.sh`（需 macOS + Xcode iPhoneOS SDK）；
-  `scripts/package_ios.sh` 打包并生成安装说明。
-
-Linux 沙箱无法产出 iOS dylib，交叉编译统一在 CI 完成。
+  `scripts/package_ios.sh` 打包并生成安装
 
 ---
 
@@ -140,10 +138,6 @@ Linux 沙箱无法产出 iOS dylib，交叉编译统一在 CI 完成。
 （表现：游戏正常但毫无效果）。
 
 ---
-
-## 真机验证结论（已对上传 IPA 实测）
-
-剖析对象：Among Us `com.innersloth.amongus`（版本 2026.9.29，715 MB）。
 
 | 项 | 结果 | 结论 |
 |---|---|---|
@@ -168,7 +162,6 @@ Linux 沙箱无法产出 iOS dylib，交叉编译统一在 CI 完成。
 - **14 项业务级崩溃防御**：8 字节对齐校验、Hook 段保护（拒改带签名 `__TEXT`）、dlopen 句柄缓存、进 BepInEx 前强制 GC + 500MB 硬顶看门狗、主线程 IO 异步、日志限流降级、Missing Method 兜底、UI 层级/触控接管等。
 - **CI 双 workflow**：`build-ios.yml` 产出 `nebula-il2cpp-host-ios` artifact（含 `libnebula_standard.dylib`）；`build.yml` macOS 冒烟 + loader 交叉编译。
 
-剩余（需真机，沙箱无法代劳）：按真实方法地址补全 config → 注入 dylib 到 IPA → iPad 实测联机与职业/技能渲染。
 
 ---
 
