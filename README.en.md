@@ -1,0 +1,67 @@
+# AUI Mod Loader
+
+Runs the PC BepInEx mods for Among Us directly on iOS. Still in development — there is no release build.
+
+Formerly Nebula-iOS-Port. The target mod is Nebula on the Ship, a BepInEx 6 + HarmonyX mod for Among Us.
+
+[简体中文](README.md) · [한국어](README.ko.md)
+
+## What works now
+
+- Builds the injection dylib; passes on GitHub Actions
+- Injects the dylib into a decrypted IPA, signs it, sideloads it
+- On game launch, attaches a debugger to enable JIT, loads the Mono runtime, and hands the stock `nebula.dll` to BepInEx
+
+## What does not work yet
+
+The full flow on a real device is not working end to end. It gets through BepInEx patching, but crashes natively before reaching the main menu, and the music bridge still hits a null-pointer exception.
+
+There is no usable build right now. Every dylib in the repo and in CI is for debugging, not a release candidate.
+
+## How it works
+
+Nothing in the game logic is rewritten. Nebula is a BepInEx/Harmony mod, HarmonyX weaves patches at runtime, and iOS disallows JIT by default. So we inject a dylib into the game, embed a Mono runtime inside it, bridge the game's IL2CPP, and let the stock mod run on iOS as-is. The mod code is untouched and behaves the same as on PC.
+
+- **Embedded Mono**: the dylib carries its own Mono runtime to provide JIT for the mod
+- **IL2CPP bridge**: resolves `libil2cpp` symbols at runtime, reads and writes fields, grabs method pointers to install hooks
+- **Hooks**: Dobby inline hooks written straight into anonymous pages, no debugger memory writing. An early version used GDB brk writes; that path is gone
+- **JIT**: relies on attaching a system debugger to the game process. Once attached, the system sets `CS_DEBUGGED` and iOS allows JIT. This is the normal path iOS provides for debugging
+- **APRR / TMX**: as we understand it, this does not bypass system protections — it only opens up the interface Apple reserves for debugging
+
+## Multiplayer
+
+The early iPad-to-iPad self-contained multiplayer is dropped. It had its own protocol, broadcast actions, and each side recomputed state locally.
+
+Now the loader runs the same mod as PC. If the mod version and plugins match, multiplayer with PC works natively. Multiplayer comes from the mod itself; the loader does not add a separate layer.
+
+## History
+
+- First three days: rewrote NOS in C, with our own gameplay and network layer
+- From day four on: switched to the current embedded-Mono loader that runs the stock mod. The early C code has been removed from the repo; only the Mono path remains
+
+## Repo layout
+
+```
+src/mono_host/      embedded Mono host: loads Mono, JIT probing, startup transition, GC watchdog
+scripts/            build and package scripts
+tools/              injection and re-signing
+.github/workflows/  build-ios.yml builds the host dylib, build.yml runs smoke tests
+```
+
+## Building
+
+CI runs `build-ios.yml` to produce the dylib and `build.yml` for smoke tests.
+
+A local build needs macOS with the Xcode iPhoneOS SDK: run `scripts/build_mono_ios.sh`.
+
+## Injection and signing
+
+```
+./tools/inject.sh <decryptedIPA>
+```
+
+Signing must include `com.apple.private.skip-library-validation`. Without it iOS refuses to load the injected dylib: the game opens but the mod does nothing.
+
+## License
+
+GPL-3.0-only, see [LICENSE](LICENSE).

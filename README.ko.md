@@ -1,0 +1,67 @@
+# AUI Mod Loader
+
+Among Us 의 PC용 BepInEx 모드를 iOS에서 그대로 실행합니다. 아직 개발 중이며, 배포 버전은 없습니다.
+
+이전 이름은 Nebula-iOS-Port 입니다. 대상 모드는 BepInEx 6 + HarmonyX 로 작성된 Among Us 모드인 Nebula on the Ship 입니다.
+
+[简体中文](README.md) · [English](README.en.md)
+
+## 지금 되는 것
+
+- 주입용 dylib 빌드 — GitHub Actions 에서 통과합니다
+- 복호화된 IPA에 dylib 주입, 서명, 사이드로드
+- 게임 실행 시 디버거를 붙여 JIT를 켜고, Mono 런타임을 로드한 뒤 순정 `nebula.dll` 을 BepInEx 에 넘김
+
+## 아직 안 되는 것
+
+실기기에서 전체 흐름이 끝까지 동작하지 않습니다. BepInEx 패치 단계는 통과하지만, 메인 메뉴 진입 전에 네이티브 크래시가 나고 음악 브리지에서 널 포인터 예외가 여전히 발생합니다.
+
+지금은 사용할 수 있는 빌드가 없습니다. 저장소와 CI 의 dylib 은 모두 디버깅용이며 배포 후보가 아닙니다.
+
+## 동작 방식
+
+게임 로직은 다시 쓰지 않습니다. Nebula 는 BepInEx/Harmony 모드이고, HarmonyX 는 런타임에 패치를 끼워 넣으며, iOS 는 기본적으로 JIT 를 허용하지 않습니다. 그래서 게임에 dylib 을 주입하고 그 안에 Mono 런타임을 넣어 게임의 IL2CPP 를 브리징함으로써, 순정 모드가 iOS 에서 그대로 돌아가게 합니다. 모드 코드는 한 줄도 건드리지 않으며 동작은 PC 와 같습니다.
+
+- **Mono 내장**: dylib 이 자체 Mono 런타임을 포함하여 모드에 JIT 를 제공합니다
+- **IL2CPP 브리지**: 런타임에 `libil2cpp` 심볼을 해석해 필드를 읽고 쓰고, 메서드 포인터를 가져와 훅을 설치합니다
+- **훅**: Dobby 인라인 훅을 익명 페이지에 직접 기록합니다. 디버거 메모리 기록은 쓰지 않습니다. 초기 버전은 GDB brk 기록을 썼으나 그 경로는 제거되었습니다
+- **JIT**: 게임 프로세스에 시스템 디버거를 붙이는 방식에 의존합니다. 붙이면 시스템이 `CS_DEBUGGED` 를 설정하고 iOS 가 JIT 를 허용합니다. 이는 iOS 가 디버깅용으로 제공하는 정상 경로입니다
+- **APRR / TMX**: 현재 이해로는 시스템 보호를 우회하지 않으며, 애플이 디버깅용으로 남겨 둔 통로를 열어 쓰는 것뿐입니다
+
+## 멀티플레이
+
+초기의 iPad 간 자체 멀티플레이는 폐기했습니다. 자체 프로토콜로 동작을 브로드캐스트하고 양쪽이 각자 상태를 재계산하던 방식이었습니다.
+
+이제 로더는 PC 와 동일한 모드를 실행합니다. 모드 버전과 플러그인이 같으면 PC 와의 멀티플레이가 기본으로 동작합니다. 멀티플레이 기능은 모드 자체에서 오며, 로더가 별도 계층을 추가하지 않습니다.
+
+## 연혁
+
+- 첫 사흘: C 로 NOS 를 다시 쓰고 자체 게임 로직과 네트워크 계층을 구현
+- 나흘째부터: 현재의 Mono 내장 로더로 전환해 순정 모드를 그대로 실행. 초기 C 코드는 저장소에서 삭제했고 Mono 경로만 남았습니다
+
+## 저장소 구조
+
+```
+src/mono_host/      Mono 내장 호스트: Mono 로드, JIT 탐지, 시작 전환, GC 워치독
+scripts/            빌드 및 패키징 스크립트
+tools/              주입 및 재서명
+.github/workflows/  build-ios.yml 은 호스트 dylib 빌드, build.yml 은 스모크 테스트
+```
+
+## 빌드
+
+CI 는 `build-ios.yml` 로 dylib 를 만들고 `build.yml` 로 스모크 테스트를 실행합니다.
+
+로컬 빌드는 Xcode iPhoneOS SDK 가 있는 macOS 가 필요합니다. `scripts/build_mono_ios.sh` 를 실행하세요.
+
+## 주입과 서명
+
+```
+./tools/inject.sh <복호화된IPA>
+```
+
+서명에 `com.apple.private.skip-library-validation` 이 반드시 포함되어야 합니다. 없으면 iOS 가 주입된 dylib 를 로드하지 않아, 게임은 열리지만 모드가 전혀 동작하지 않습니다.
+
+## 라이선스
+
+GPL-3.0-only. [LICENSE](LICENSE) 참고.
