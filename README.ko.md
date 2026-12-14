@@ -2,7 +2,9 @@
 
 Among Us 의 PC용 BepInEx 모드를 iOS에서 그대로 실행합니다. 아직 개발 중이며, 배포 버전은 없습니다.
 
-이전 이름은 Nebula-iOS-Port 입니다. 대상 모드는 BepInEx 6 + HarmonyX 로 작성된 Among Us 모드인 Nebula on the Ship 입니다.
+이전 이름은 Nebula-iOS-Port 입니다. 대상 모드는 BepInEx 6 + HarmonyX 로 작성된 Among Us 모드인 Nebula on the Ship (NOS) 입니다.
+
+이 프로젝트는 로컬 클라이언트 기술 연구일 뿐이며, Innersloth 및 Nebula on the Ship 제작자와 공식 관계가 없고 공식 서버를 건드리지 않습니다.
 
 [简体中文](README.md) · [English](README.en.md)
 
@@ -20,13 +22,13 @@ Among Us 의 PC용 BepInEx 모드를 iOS에서 그대로 실행합니다. 아직
 
 ## 동작 방식
 
-게임 로직은 다시 쓰지 않습니다. Nebula 는 BepInEx/Harmony 모드이고, HarmonyX 는 런타임에 패치를 끼워 넣으며, iOS 는 기본적으로 JIT 를 허용하지 않습니다. 그래서 게임에 dylib 을 주입하고 그 안에 Mono 런타임을 넣어 게임의 IL2CPP 를 브리징함으로써, 순정 모드가 iOS 에서 그대로 돌아가게 합니다. 모드 코드는 한 줄도 건드리지 않으며 동작은 PC 와 같습니다.
+게임 로직은 다시 쓰지 않습니다. Nebula 는 BepInEx/Harmony 모드이고, HarmonyX 는 런타임에 패치를 끼워 넣으며, iOS 는 기본적으로 JIT 는 허용하지 않습니다. 그래서 게임에 dylib 을 주입하고 그 안에 Mono 런타임을 넣어 게임의 IL2CPP 를 브리징함으로써, 순정 모드가 iOS 에서 그대로 돌아가게 합니다. 모드 코드는 한 줄도 건드리지 않으며, 목표는 동작을 PC 와 맞추는 것입니다.
 
 - **Mono 내장**: dylib 이 자체 Mono 런타임을 포함하여 모드에 JIT 를 제공합니다
 - **IL2CPP 브리지**: 런타임에 `libil2cpp` 심볼을 해석해 필드를 읽고 쓰고, 메서드 포인터를 가져와 훅을 설치합니다
 - **훅**: Dobby 인라인 훅을 익명 페이지에 직접 기록합니다. 디버거 메모리 기록은 쓰지 않습니다. 초기 버전은 GDB brk 기록을 썼으나 그 경로는 제거되었습니다
 - **JIT**: 게임 프로세스에 시스템 디버거를 붙이는 방식에 의존합니다. 붙이면 시스템이 `CS_DEBUGGED` 를 설정하고 iOS 가 JIT 를 허용합니다. 이는 iOS 가 디버깅용으로 제공하는 정상 경로입니다
-- **APRR / TMX**: 현재 이해로는 시스템 보호를 우회하지 않으며, 애플이 디버깅용으로 남겨 둔 통로를 열어 쓰는 것뿐입니다
+- **APRR / TXM**: 현재 이해로는 시스템 보호를 우회하지 않으며, 애플이 디버깅용으로 남겨 둔 통로를 열어 쓰는 것뿐입니다
 
 ## 멀티플레이
 
@@ -36,7 +38,7 @@ Among Us 의 PC용 BepInEx 모드를 iOS에서 그대로 실행합니다. 아직
 
 ## 연혁
 
-- 첫 사흘: C 로 NOS 를 다시 쓰고 자체 게임 로직과 네트워크 계층을 구현
+- 첫 사흘: C 로 Nebula (NOS) 를 다시 쓰고 자체 게임 로직과 네트워크 계층을 구현
 - 나흘째부터: 현재의 Mono 내장 로더로 전환해 순정 모드를 그대로 실행. 초기 C 코드는 저장소에서 삭제했고 Mono 경로만 남았습니다
 
 ## 저장소 구조
@@ -61,6 +63,15 @@ CI 는 `build-ios.yml` 로 dylib 를 만들고 `build.yml` 로 스모크 테스�
 ```
 
 서명에 `com.apple.private.skip-library-validation` 이 반드시 포함되어야 합니다. 없으면 iOS 가 주입된 dylib 를 로드하지 않아, 게임은 열리지만 모드가 전혀 동작하지 않습니다.
+
+## 서드파티 구성요소
+
+호스트 dylib 에는 오픈소스 구성요소 몇 개가 컴파일되어 들어가며, 각각 자체 라이선스를 따릅니다:
+
+- Mono 런타임: MIT
+- Dobby (인라인 훅): Apache-2.0
+
+모드 쪽의 BepInEx, HarmonyX, Il2CppInterop 는 이 저장소가 배포하지 않으며, 라이선스는 각 상위 프로젝트를 참고하세요.
 
 ## 라이선스
 

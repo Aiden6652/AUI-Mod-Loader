@@ -2,7 +2,9 @@
 
 在 iOS 上直接跑 Among Us 的 PC 端 BepInEx 模组。项目仍在开发中，没有发布版。
 
-前身是 Nebula-iOS-Port。对标的模组是星云舰（Nebula on the Ship），一个用 BepInEx 6 + HarmonyX 写的 Among Us 模组。
+前身是 Nebula-iOS-Port。对标的模组是星云舰（Nebula on the Ship，NOS），一个用 BepInEx 6 + HarmonyX 写的 Among Us 模组。
+
+本项目只做本地客户端的技术研究，与 Innersloth、星云舰作者都没有官方关系，不改官方服务器。
 
 [English](README.en.md) · [한국어](README.ko.md)
 
@@ -20,13 +22,13 @@
 
 ## 怎么运作
 
-不重写游戏逻辑。星云舰是 BepInEx/Harmony 模组，HarmonyX 靠运行时织补丁，而 iOS 默认不给 JIT。做法是往游戏里注入一个 dylib，在里面塞进 Mono 运行时，桥接游戏的 IL2CPP，让原版模组照常在 iOS 上执行。模组代码一行不改，行为和 PC 一致。
+不重写游戏逻辑。星云舰是 BepInEx/Harmony 模组，HarmonyX 靠运行时织补丁，而 iOS 默认不给 JIT。做法是往游戏里注入一个 dylib，在里面塞进 Mono 运行时，桥接游戏的 IL2CPP，让原版模组照常在 iOS 上执行。模组代码一行不改，目标是行为和 PC 一致。
 
 - **Mono 嵌入**：dylib 自带 Mono 运行时，给模组提供 JIT
 - **IL2CPP 桥接**：运行时查 `libil2cpp` 的符号，读写字段、取方法指针装 hook
 - **Hook**：Dobby inline hook，直接写在匿名页上，不靠调试器代写内存。早期用过 GDB 的 brk 代写，那条路已经废弃
 - **JIT**：靠系统调试器附加到游戏进程。附加后系统给进程 `CS_DEBUGGED`，iOS 随之允许 JIT。这是系统提供给调试用的正规路径
-- **APRR / TMX**：按目前的理解，这套做法没有绕过系统保护，只是把苹果为调试预留的口子放开来用
+- **APRR / TXM**：按目前的理解，这套做法没有绕过系统保护，只是把苹果为调试预留的口子放开来用
 
 ## 联机
 
@@ -36,7 +38,7 @@
 
 ## 历史
 
-- 前三天：用 C 重写 NOS，自己做玩法和网络层
+- 前三天：用 C 重写星云舰（NOS），自己做玩法和网络层
 - 第四天起：换成现在的 mono 嵌入加载，直接跑原版模组。早期的 C 代码已经从仓库删除，只留 mono 这一套
 
 ## 仓库结构
@@ -61,6 +63,15 @@ CI 上跑 `build-ios.yml` 编出 dylib，`build.yml` 做冒烟测试。
 ```
 
 签名要带 `com.apple.private.skip-library-validation`，否则 iOS 不加载注入的 dylib，表现是游戏能开、但模组完全没效果。
+
+## 第三方组件
+
+宿主 dylib 编译进了几个开源组件，分发时各自带各自的许可证：
+
+- Mono 运行时：MIT
+- Dobby（inline hook）：Apache-2.0
+
+模组侧的 BepInEx、HarmonyX、Il2CppInterop 不由本仓库分发，许可证见各自上游。
 
 ## 许可证
 
