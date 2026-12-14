@@ -690,13 +690,25 @@ if command -v dotnet >/dev/null 2>&1; then
   #   注：不能用 ToPtr(null-safe) 简单替换——Pointer=0 会流进 il2cpp_method_get_from_reflection(0)
   #     的原生透传分支,把托管 NRE 换成潜在 native 崩。
   #   操作 UCM134=UnityEngine.CoreModule.dll，与 R132/R134-A 同文件不同方法，须在其后、blob 打包前。
-  D209_PROJ="$ROOT/../../tools/patch_addcomponent_cctor/patch_addcomponent_cctor.csproj"
-  if [ -f "$D209_PROJ" ] && [ -f "$UCM134" ]; then
-    echo "   [R209] AddComponent<T> cctor early-return guard（修音乐桥 NRE，幂等）..."
-    dotnet run --project "$D209_PROJ" -c Release -- "$UCM134" || \
-      { echo "   [R209] ✗ AddComponent cctor 补丁失败/锚点校验不过，拒绝产出" >&2; exit 1; }
+  # [R210] 纠正 R209 判据：真机 CPS<T> 非0(泛型闭包已解析)，NRE 真正源头是
+  #   MakeGenericMethod 对未 AOT 生成的 closed generic 返回 null -> NotNull(null) NRE。
+  #   判据改为 MakeGenericMethod 返回值 null：dup/brtrue.s 原路径 / null 则 Pointer=0 ret。
+  #   批量覆盖整个 prebuilt-interop 全部含 MethodInfoStoreGeneric_ 的 dll（音乐桥 +
+  #   AsyncOperationHandle + ResourceManager 全族），一次根治同类 NRE；非null 成功路径零影响。
+  D210_PROJ="$ROOT/../../tools/patch_addcomponent_cctor/patch_addcomponent_cctor.csproj"
+  if [ -f "$D210_PROJ" ] && [ -d "$ROOT/prebuilt-interop" ]; then
+    echo "   [R210] 泛型 cctor MakeGenericMethod-null guard（修音乐桥+AsyncOperation NRE，幂等）..."
+    # 白名单：只 patch 已知含注入/未AOT泛型坏链的 dll，降低 interop 指纹变更面。
+    #   CoreModule=AddComponent<T>(音乐桥), Unity.ResourceManager=AsyncOperationHandle<T>,
+    #   Il2Cppmscorlib=get_TypeHandle/Type, Assembly-CSharp=NOS 注入类型。
+    R210_DLLS=""
+    for d in UnityEngine.CoreModule.dll Unity.ResourceManager.dll Il2Cppmscorlib.dll Assembly-CSharp.dll Assembly-CSharp-firstpass.dll; do
+      [ -f "$ROOT/prebuilt-interop/$d" ] && R210_DLLS="$R210_DLLS $ROOT/prebuilt-interop/$d"
+    done
+    dotnet run --project "$D210_PROJ" -c Release -- $R210_DLLS || \
+      { echo "   [R210] ✗ 泛型 cctor 补丁失败/锚点校验不过，拒绝产出" >&2; exit 1; }
   else
-    echo "   [R209] ✗ 找不到 $D209_PROJ 或 $UCM134，拒绝产出" >&2; exit 1
+    echo "   [R210] ✗ 找不到 $D210_PROJ 或 prebuilt-interop 目录，拒绝产出" >&2; exit 1
   fi
 
   # [R169] 0降级真修：根治 Il2CppException.BuildMessage 空指针 SIGSEGV（iOS/mono 跨版本/设备通用）。
