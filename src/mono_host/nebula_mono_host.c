@@ -2726,7 +2726,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 #ifdef __arm64__
         if (ucv) {
             ucontext_t *uc211 = (ucontext_t*)ucv;
-            arm_thread_state64_t *ss = &uc211->uc_mcontext.__ss;
+            arm_thread_state64_t *ss = &uc211->uc_mcontext->__ss;
             uintptr_t pc210 = (uintptr_t)ss->__pc;
             uintptr_t lr210 = (uintptr_t)ss->__lr;
             fprintf(g_logfp,
