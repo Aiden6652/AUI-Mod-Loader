@@ -33,11 +33,15 @@
 /* [R176] mach 异常现场寄存器取证：thread_get_state + ARM64 thread state。
    iOS SDK 的 <mach/thread_act.h> 暴露 thread_get_state；<mach/arm/thread_status.h>
    定义 ARM_THREAD_STATE64 / arm_thread_state64_t（x[29]/fp/lr/sp/pc/far/esr）。
-   只用 mach API，不引入 ucontext.h（避开 _XOPEN_SOURCE 编译坑）。 */
+   [R211] signal handler 场景另引入 <sys/ucontext.h>：mach_thread_self() 在 signal handler
+   里读到的是 handler 自身现场，真崩溃现场只能从 ucontext->uc_mcontext.__ss 取。 */
 #include <mach/thread_act.h>
 #include <mach/thread_status.h>
 #ifdef __arm64__
 #include <mach/arm/thread_status.h>
+/* [R211] signal handler 的第三个参数是 ucontext_t*，崩溃瞬间的寄存器在
+   uc_mcontext.__ss（arm_thread_state64_t）。Darwin arm64 标准定义，不需要 _XOPEN_SOURCE。 */
+#include <sys/ucontext.h>
 #endif
 #ifndef P_TRACED
 #define P_TRACED 0x00000800   // XNU 标准值，头文件未暴露时兜底
@@ -2713,56 +2717,52 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
             fprintf(g_logfp, "[R158] fault页=0x%lx vm_region_64 未覆盖 kr=%d a=0x%lx sz=0x%lx sig=%d\n",
                     (unsigned long)pg, (int)kr, (unsigned long)a, (unsigned long)sz, sig);
 
-        /* [R210] 崩溃现场寄存器：signal handler 上下文里 mach_thread_self() 即崩溃线程。
-           读 pc/lr/fp/sp + x0-x3，判定野指针 PC 与 LR 返回点（哪个 detour/方法槽写入野地址）。 */
+        /* [R211] 崩溃现场寄存器 —— 修 R210 抓错现场的 bug。
+           R210 用 mach_thread_self()+thread_get_state() 读的是【当前线程】，而 signal handler
+           正跑在这个线程上，读到的是 handler 自己执行 mach 系统调用时的现场（实测 PC 落在
+           svc#0x80/ret 的 syscall wrapper 里，全是废数据）。真现场在 signal handler 第三个
+           参数 ucontext_t* 里：uc_mcontext.__ss 就是崩溃瞬间的 arm_thread_state64_t。
+           mono 自己的 handler 正是从这里取到真 PC=0x200506990 的。 */
 #ifdef __arm64__
-        mach_port_t th210 = mach_thread_self();
-        if (th210 != MACH_PORT_NULL) {
-            arm_thread_state64_t st210;
-            mach_msg_type_number_t cnt210 = ARM_THREAD_STATE64_COUNT;
-            kern_return_t kr210 = thread_get_state(th210, ARM_THREAD_STATE64,
-                                                    (thread_state_t)&st210, &cnt210);
-            if (kr210 == KERN_SUCCESS) {
-                uintptr_t pc210 = (uintptr_t)st210.__pc;
-                uintptr_t lr210 = (uintptr_t)st210.__lr;
-                fprintf(g_logfp,
-                        "[R210] REG pc=0x%lx lr=0x%lx fp=0x%lx sp=0x%lx | x0=0x%lx x1=0x%lx x2=0x%lx x3=0x%lx\n",
-                        (unsigned long)pc210, (unsigned long)lr210,
-                        (unsigned long)st210.__fp, (unsigned long)st210.__sp,
-                        (unsigned long)st210.__x[0], (unsigned long)st210.__x[1],
-                        (unsigned long)st210.__x[2], (unsigned long)st210.__x[3]);
-                /* PC 前后机器码：确认是否落在全0页、是不是 Dobby 跳板(ldr x17,[pc,#8];br x17) */
-                if (pc210 > 32) {
-                    uint8_t code210[48];
-                    vm_size_t out210 = 0;
-                    kern_return_t kr210r = vm_read_overwrite(mach_task_self(),
-                                (vm_address_t)(pc210 - 32), sizeof(code210),
-                                (vm_address_t)code210, &out210);
-                    if (kr210r == KERN_SUCCESS && out210 == sizeof(code210)) {
-                        fprintf(g_logfp, "[R210] PC_CTX pc-32:");
-                        for (unsigned k = 0; k < sizeof(code210); k++)
-                            fprintf(g_logfp, "%02x", code210[k]);
-                        fprintf(g_logfp, "\n");
-                    } else {
-                        fprintf(g_logfp, "[R210] PC_CTX vm_read失败 kr=%d out=%lu\n",
-                                (int)kr210r, (unsigned long)out210);
-                    }
+        if (ucv) {
+            ucontext_t *uc211 = (ucontext_t*)ucv;
+            arm_thread_state64_t *ss = &uc211->uc_mcontext.__ss;
+            uintptr_t pc210 = (uintptr_t)ss->__pc;
+            uintptr_t lr210 = (uintptr_t)ss->__lr;
+            fprintf(g_logfp,
+                    "[R210] REG pc=0x%lx lr=0x%lx fp=0x%lx sp=0x%lx | x0=0x%lx x1=0x%lx x2=0x%lx x3=0x%lx\n",
+                    (unsigned long)pc210, (unsigned long)lr210,
+                    (unsigned long)ss->__fp, (unsigned long)ss->__sp,
+                    (unsigned long)ss->__x[0], (unsigned long)ss->__x[1],
+                    (unsigned long)ss->__x[2], (unsigned long)ss->__x[3]);
+            /* PC 前后机器码：确认是否落在全0页、是不是 Dobby 跳板(ldr x17,[pc,#8];br x17) */
+            if (pc210 > 32) {
+                uint8_t code210[48];
+                vm_size_t out210 = 0;
+                kern_return_t kr210r = vm_read_overwrite(mach_task_self(),
+                            (vm_address_t)(pc210 - 32), sizeof(code210),
+                            (vm_address_t)code210, &out210);
+                if (kr210r == KERN_SUCCESS && out210 == sizeof(code210)) {
+                    fprintf(g_logfp, "[R210] PC_CTX pc-32:");
+                    for (unsigned k = 0; k < sizeof(code210); k++)
+                        fprintf(g_logfp, "%02x", code210[k]);
+                    fprintf(g_logfp, "\n");
+                } else {
+                    fprintf(g_logfp, "[R210] PC_CTX vm_read失败 kr=%d out=%lu\n",
+                            (int)kr210r, (unsigned long)out210);
                 }
-                /* LR 返回地址所在 region 归属：判断野 trampoline 来自哪个映射 */
-                vm_address_t lrp = (vm_address_t)(lr210 & ~((uintptr_t)ps - 1));
-                vm_address_t la = lrp; vm_size_t lsz = 0;
-                vm_region_basic_info_data_64_t lbi; mach_msg_type_number_t lcnt = VM_REGION_BASIC_INFO_COUNT_64;
-                mach_port_t lob = MACH_PORT_NULL;
-                kern_return_t lkr = vm_region_64(mach_task_self(), &la, &lsz,
-                                   VM_REGION_BASIC_INFO_64, (vm_region_info_t)&lbi, &lcnt, &lob);
-                if (lkr == KERN_SUCCESS && lrp >= la && lrp < la + lsz)
-                    fprintf(g_logfp, "[R210] LR页=0x%lx prot=0x%x max=0x%x share=%d X=%d size=0x%lx\n",
-                            (unsigned long)lrp, lbi.protection, lbi.max_protection,
-                            lbi.shared, !!(lbi.protection & VM_PROT_EXECUTE), (unsigned long)lsz);
-            } else {
-                fprintf(g_logfp, "[R210] thread_get_state失败 kr=%d\n", (int)kr210);
             }
-            mach_port_deallocate(mach_task_self(), th210);
+            /* LR 返回地址所在 region 归属：判断野 trampoline 来自哪个映射 */
+            vm_address_t lrp = (vm_address_t)(lr210 & ~((uintptr_t)ps - 1));
+            vm_address_t la = lrp; vm_size_t lsz = 0;
+            vm_region_basic_info_data_64_t lbi; mach_msg_type_number_t lcnt = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t lob = MACH_PORT_NULL;
+            kern_return_t lkr = vm_region_64(mach_task_self(), &la, &lsz,
+                               VM_REGION_BASIC_INFO_64, (vm_region_info_t)&lbi, &lcnt, &lob);
+            if (lkr == KERN_SUCCESS && lrp >= la && lrp < la + lsz)
+                fprintf(g_logfp, "[R210] LR页=0x%lx prot=0x%x max=0x%x share=%d X=%d size=0x%lx\n",
+                        (unsigned long)lrp, lbi.protection, lbi.max_protection,
+                        lbi.shared, !!(lbi.protection & VM_PROT_EXECUTE), (unsigned long)lsz);
         }
 #endif
         fflush(g_logfp);
@@ -3759,7 +3759,15 @@ static int nebula_jit_smoke(void)
             } else {
                 hlog("[host] 冒烟: 路线D 页面非真实 RWX (cur=%x)", cur);
             }
-            if (!ok) munmap(p, 4096);
+            /* [R211] 铁律：常驻 RWX 页 1 秒内被系统扫描杀进程，与访问无关。
+               路线 D 成功后务必 munmap，绝不把 RWX 页留在进程地址空间。
+               本路线只是能力探测，mono 后续走自己的 MAP_JIT，不依赖这块 p。 */
+            if (ok) {
+                munmap(p, 4096);
+                hlog("[host] 冒烟: 路线D 探测页已 munmap，进程内不留 RWX");
+            } else {
+                munmap(p, 4096);
+            }
         }
     }
 

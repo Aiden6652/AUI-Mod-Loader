@@ -158,8 +158,10 @@ static bool nebula_r200_make_writable(addr_t page) {
   /* 已是匿名/可写页（max 含 W） */
   if (info.max_protection & VM_PROT_WRITE) {
     if (info.protection & VM_PROT_WRITE) return true;  /* 当前可写，零操作 */
-    /* 已转换过的匿名页，当前是 RX —— 临时提权到 RW */
-    vm_prot_t want = (vm_prot_t)(info.max_protection | VM_PROT_READ | VM_PROT_WRITE);
+    /* 已转换过的匿名页，当前是 RX —— 临时提权到 RW。
+       [R211] 剥掉 X：max=RWX 时旧式 max|R|W = RWX，冻结窗口内也造出 RWX 页。
+       严格 W^X：写态只给 R|W，执行态只给 R|X，任何时刻都不 W+X 并存。 */
+    vm_prot_t want = (vm_prot_t)((info.max_protection & ~VM_PROT_EXECUTE) | VM_PROT_READ | VM_PROT_WRITE);
     R146ThreadFreeze freeze;
     kr = mach_vm_protect(self, (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false, want);
     if (kr == KERN_SUCCESS) {
@@ -300,7 +302,12 @@ static void nebula_r148_ensure_rrx(addr_t page, addr_t hook_addr) {
   /* inline hook 跳板页必须同时具备 R+X：缺 X 无法取指，缺 R 无法读跳板内嵌
      literal(ldr x17,[pc,#8])。无条件 re-protect 成 max|R|X。 */
   __sync_add_and_fetch(&g_r151_force_count, 1);
-  vm_prot_t want = (vm_prot_t)(info.max_protection | VM_PROT_READ | VM_PROT_EXECUTE);
+  /* [R211 真修·RWX 致命] 真机铁律：进程里任何常驻 cur=RWX 页，1 秒内被系统扫描杀掉，
+     与是否访问无关。用户 M4 实测确认。旧式 want = max|R|X，R200 匿名页 max=RWX(0x7)，
+     结果 want=0x7=cur RWX —— ensure_rrx 极高频(600MB 日志那次)把每个 hook 页永久留在
+     RWX，正是 1 秒崩的元凶。修法：强制剥掉 W 位，cur 只能是 R|X（max 仍保留 RWX 供
+     后续 RW<->RX 翻转）。这样任何时刻 cur 都不会同时 W+X。 */
+  vm_prot_t want = (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_READ | VM_PROT_EXECUTE);
   /* [R151 真修] mach_vm_protect 会改代码页页表项 —— R148 放在冻结窗口外，
      后台线程在 protect 瞬间取指即 SIGBUS(真机 R148/R149: 0x119151d88/0x114209d88,
      均 hook target 密集页)。现包进 R146ThreadFreeze 微秒窗口，与 remap/vm_protect 同保护。 */
@@ -308,8 +315,10 @@ static void nebula_r148_ensure_rrx(addr_t page, addr_t hook_addr) {
     R146ThreadFreeze r151_freeze;
     kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false, want);
     if (kr != KERN_SUCCESS)
+      /* [R211] 兜底同样剥 W：max 含 W+X，直接回填会留下 cur=RWX -> 1 秒崩。
+         fall back 到 max & ~W 再 |X，宁可只 R|X 也不能 RWX。 */
       kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false,
-                           (vm_prot_t)info.max_protection);
+                           (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_EXECUTE));
   }
   if (kr != KERN_SUCCESS && do_log)
     printf("[R151] force RRX failed: %s\n", mach_error_string(kr));
