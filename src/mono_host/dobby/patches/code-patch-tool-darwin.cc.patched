@@ -42,23 +42,12 @@ static bool nebula_vm_read_page(void *src, void *dst, vm_size_t len) {
   return true;
 }
 
-/* [R162 NEBULA iOS] 调试器代写的内核陷入原语 ----------------------------------------
-   原理（Geode SDK 在 iOS 26 上已量产验证）：
-     app 自己无权写签名 __TEXT（18.4+ TXM 堵 "non-debugger initiated debug mapping"，
-     R157/158/159 vm_write/vm_protect/remap 全崩）。正解是 app 发 brk #0x70 陷入调试器，
-     由持有 com.apple.private.cs.debugger entitlement 的 debugserver 用 GDB RSP 的 M 命令
-     写目标进程内存 —— 发起者是调试器，TXM 放行，且页权限全程不变（RX 写进去仍是 RX），
-     不产生 prot=0 死页、不触发 SIGBUS。
-
-   参数走 AAPCS64 前三个整数寄存器：x0=dest, x1=src, x2=bytes。
-   naked + noinline + optnone 保证没有 prologue 动寄存器，参数原样递给 brk 异常处理器。
-   StikDebug 脚本（Geode.js 同款）捕获 brk #0x70 后：读 x0/x1/x2 → send_command("M<dest>,<n>:<hex>")
-   → P20=pc+4 跳过 brk → 继续。 */
-__attribute__((noinline, optnone, naked))
-static void nebula_break_write(void *dest, void *src, size_t bytes) {
-  __asm__ volatile("brk #0x70\n"
-                   "ret\n");
-}
+/* [R213] BRK 代写已彻底移除 ---------------------------------------------------------
+   R212 及以前靠 app 发 brk #0x70 陷入 StikDebug Geode.js 脚本，由 debugserver 用
+   GDB RSP 的 M 命令代写签名页。每次 hook 一次同步握手，脚本在 M4 上一旦卡住
+   整机死、只能重启。R213 起生产构建不再含任何 brk 陷入原语、不再读 x0/x1/x2、
+   不再等外部脚本：写页统一走本文件 R158 的 vm_write + vm_read 读回校验。
+   历史实现完整保留在 git 归档 (commit 157c323 及之前)，但不参与生产构建。 */
 #endif
 
 /* [R146 NEBULA iOS] 根治 SIGBUS：DobbyCodePatch 上游 remap 分支用
@@ -372,22 +361,14 @@ PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) 
   auto self_task = mach_task_self();
   kern_return_t kr;
 
-  /* [R200 从内存执行·首选路径] ---------------------------------------------------
-     写 hook 前把签名页换成匿名页，vm_write/memcpy 直接成功，彻底不进 brk 代写。
-     开关 nebula_memexec_enabled 由 cfg memexec.enable 控制（默认开）；失败自动
-     fallthrough 到下面 R162 brk / R158 vm_write / R159 remap 原路径，0 降级。 */
-#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
-  extern int nebula_memexec_enabled;
-  if (nebula_memexec_enabled && nebula_r200_make_writable(patch_page)) {
-    /* 页已匿名可写，Dobby 原本的 buffer 直接 memcpy 写跳板 */
-    __builtin_memcpy((void *)address, buffer, buffer_size);
-    ClearCache(address, (void *)((addr_t)address + buffer_size));
-    nebula_r200_restore_rx(patch_page);   /* 写完恢复 RX，满足 W^X */
-    return 0;
-  }
-#endif
+  /* [R213] R200 匿名页自写已移除：iOS 18.4+/26 的 TXM 不允许 app 给自己 map 的
+     匿名页授予执行权限（restore_rx 加不回 X = 野指针 sig10）。历史代码保留在
+     git 归档，生产构建不再走这条路。 */
 
-  /* [R162 调试器代写·首选路径·0降级] ----------------------------------------------
+  /* [R213] R162/R175 brk 调试器代写整段已移除：不再发 brk #0x70、不再读 x0/x1/x2、
+     不再分块等 Geode.js 脚本写回、不再 pc+4。写页统一走下方 R158 vm_write。
+     历史代码保留在 git 归档 (commit 157c323)。原来的 R162 分支注释如下（存档）：
+     ------------------------------------------------------------------------------
      不再由 app 自己写签名页（R157/158/159 全崩）。改为：把 buffer 拷到调用方提供的
      可写负载区，发 brk #0x70 陷入调试器，由 debugserver 用 GDB M 命令写回 address。
      写内存的是调试器（持 com.apple.private.cs.debugger），TXM 放行；
@@ -396,74 +377,15 @@ PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) 
      启用条件：只有 host 在启动时确认「StikDebug Geode.js 脚本已挂载 + brk handler 生效」
      才把 nebula_brk_enabled 置 1。未挂载则走下面 R158/R159 原有路径，行为与旧版一致，
      不引入新崩溃面。这样：玩家照旧开 JIT 也能玩（原路径），挂了脚本的走真修路径。 */
-#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
-  extern int nebula_brk_enabled;
-  if (nebula_brk_enabled) {
-    /* [R163-DIAG] app 侧打点，纯诊断零行为改变：brk 代写每块的 PRE/POST。
-       PRE 打在 brk 之前 —— 若脚本没接住 brk（没写回/没 PC+4）进程会卡在 brk 上，
-       此时 PRE 有而 POST 无，日志里最后一条 PRE 即精确卡点，不再依赖脚本日志。
-       printf 走 stdout->[mono-out]->nebula_host.txt（R151/R158 已验证此通道）。 */
-    static unsigned long r163_brk_no = 0;
-    unsigned long my_no = __atomic_add_fetch(&r163_brk_no, 1UL, __ATOMIC_RELAXED);
-    const size_t kBrkChunk = 0x4000;  /* 16KB，对齐 Geode.js 的 CHUNK_SIZE，避免大块卡死 */
-    const uint8_t *src = buffer;
-    addr_t dst = (addr_t)address;
-    uint32_t left = buffer_size;
-    int part = 0;
-    printf("[R163-DIAG] brk#%lu enter address=%p size=%u\n",
-           my_no, address, (unsigned)buffer_size);
-    /* [R175 dylib 自写优先] 不是所有页都必须靠调试器代写：
-       CS_DEBUGGED 态下 vm_write 对【可写 JIT 页 / 已授权页】内核直接放行，
-       这类页 dylib 自己写+读回校验即可，无需发 brk 占用 JS 脚本。
-       只有 vm_write 真写不了的【只读签名 __TEXT 页】才发 brk 交给 StikDebug。
-       这样 332 次 brk 里能自写的部分全部省掉，JS 压力骤降、不再卡死/双崩；
-       必须代写的签名页行为与 R163 逐字节一致。日志全部保留。 */
-    int r175_self = 0, r175_brk = 0;
-    while (left > 0) {
-      size_t n = left > kBrkChunk ? kBrkChunk : (size_t)left;
-      bool wrote_self = false;
-      vm_offset_t r175_data = 0;
-      mach_msg_type_number_t r175_out = 0;
-      kern_return_t wr = vm_write(self_task, (vm_address_t)dst,
-                                  (vm_offset_t)(uintptr_t)src,
-                                  (mach_msg_type_number_t)n);
-      if (wr == KERN_SUCCESS) {
-        kern_return_t rd = vm_read(self_task, (vm_address_t)dst, (vm_size_t)n,
-                                   &r175_data, &r175_out);
-        if (rd == KERN_SUCCESS && r175_out >= n) {
-          const uint8_t *chk = (const uint8_t *)r175_data;
-          wrote_self = true;
-          for (size_t k = 0; k < n; k++) {
-            if (chk[k] != src[k]) { wrote_self = false; break; }
-          }
-        }
-        if (r175_data) vm_deallocate(self_task, r175_data, r175_out);
-      }
-      if (wrote_self) {
-        r175_self++;
-      } else {
-        /* 签名页：vm_write 不放行，走原 R163 brk 代写，行为一字不变 */
-        printf("[R163-DIAG] brk#%lu.%d PRE  dest=%p src=%p n=%zu left=%u\n",
-               my_no, part, (void *)dst, (void *)src, n, left);
-        nebula_break_write((void *)dst, (void *)src, n);
-        printf("[R163-DIAG] brk#%lu.%d POST (script wrote back + pc+4)\n", my_no, part);
-        r175_brk++;
-      }
-      src += n;
-      dst += n;
-      left -= (uint32_t)n;
-      part++;
-    }
-    ClearCache(address, (void *)((addr_t)address + buffer_size));
-    static unsigned long r175_total_self = 0, r175_total_brk = 0;
-    __atomic_add_fetch(&r175_total_self, (unsigned long)r175_self, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&r175_total_brk, (unsigned long)r175_brk, __ATOMIC_RELAXED);
-    printf("[R175] brk#%lu done self=%d brk=%d (累计 self=%lu brk=%lu) return 0\n",
-           my_no, r175_self, r175_brk, r175_total_self, r175_total_brk);
-    return 0;
-  }
-#endif
+/* R213 存档: 原 R162/R175 brk 代写执行块（含 nebula_break_write 调用、Geode.js
+   M 命令分块写回、pc+4 状态机）已整段删除，生产构建不再含任何 brk 陷入点。
+   完整历史见 git commit 157c323 及之前。 */
 
+  /* [R213 唯一写页路径] vm_write + vm_read 读回校验 -------------------------------
+     CS_DEBUGGED 态下内核放行 vm_write 写已映射的签名页，不改页表项映射关系、
+     页权限全程不变（RX 保持 RX），无 prot=0 死页、无 SIGBUS、无 brk、无外部脚本。
+     写入后 vm_read 逐字节读回校验；成功 ClearCache 后 return 0；失败明确报错
+     return -1 —— 绝不假装安装成功，也绝不回退到会制造死页的 remap/inplace。 */
   /* [R158 自适应写页·跨设备/跨iOS版本/0降级] ------------------------------------
      45 轮铁证：崩溃页 0x141a89d88(UnityFramework __TEXT 签名页, 聚集 XREF hook target)
      从不在 host dual-map 记录里,也不是任何一个 target 本身 —— 是 mach_vm_remap
@@ -475,48 +397,51 @@ PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) 
      vm_write 写完 vm_read 读回逐字节校验；成功则 ClearCache 后 return 0 跳过下面
      所有 remap/原地写；失败自动回退原有分支。0 降级:hook 内容/顺序/DLL 一字节不动。 */
 #if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
-  static int r158_vmwrite_dead = 0;   /* 一次失败即永久回退,避免每条 hook 都白试 */
-  int r158_done = 0;
-  if (!r158_vmwrite_dead) {
-    vm_offset_t r158_data = 0;
-    mach_msg_type_number_t r158_out = 0;
+  /* R213 self/fail 计数：真机日志一眼看出有没有写不进的签名页 */
+  static unsigned long r213_self = 0, r213_fail = 0;
+  {
+    vm_offset_t r213_data = 0;
+    mach_msg_type_number_t r213_out = 0;
     kern_return_t wr = vm_write(self_task, (vm_address_t)address,
                                 (vm_offset_t)(uintptr_t)buffer,
                                 (mach_msg_type_number_t)buffer_size);
+    kern_return_t rd = KERN_FAILURE;
+    bool same = false;
     if (wr == KERN_SUCCESS) {
-      kern_return_t rd = vm_read(self_task, (vm_address_t)address,
-                                 (vm_size_t)buffer_size, &r158_data, &r158_out);
+      rd = vm_read(self_task, (vm_address_t)address,
+                   (vm_size_t)buffer_size, &r213_data, &r213_out);
       /* 手写逐字节比较：本文件不能 include <string.h>(撞 TINYSTL/string.h 无 size_t) */
-      bool r158_same = false;
-      if (rd == KERN_SUCCESS && r158_out >= buffer_size) {
-        const uint8_t *w = (const uint8_t *)r158_data;
-        r158_same = true;
+      if (rd == KERN_SUCCESS && r213_out >= buffer_size) {
+        const uint8_t *w = (const uint8_t *)r213_data;
+        same = true;
         for (uint32_t k = 0; k < buffer_size; k++) {
-          if (w[k] != buffer[k]) { r158_same = false; break; }
+          if (w[k] != buffer[k]) { same = false; break; }
         }
       }
-      if (r158_same) {
-        r158_done = 1;
-        static int r158_reported = 0;
-        if (!r158_reported) { r158_reported = 1;
-          printf("[R158] vm_write 直写成功(读回校验通过) @%p size=%u —— 全设备通用写页路径\n",
-                 address, buffer_size); }
-      }
-      if (r158_data) vm_deallocate(self_task, r158_data, r158_out);
     }
-    if (!r158_done) {
-      static int r158_fail_reported = 0;
-      if (!r158_fail_reported) { r158_fail_reported = 1;
-        printf("[R158] vm_write 不可用(wr=%d),回退 remap 分支 @%p\n", (int)wr, address); }
-      r158_vmwrite_dead = 1;   /* 内核不放行,后续 hook 直接走 remap,不再重试 */
+    if (r213_data) vm_deallocate(self_task, r213_data, r213_out);
+    if (same) {
+      __atomic_add_fetch(&r213_self, 1UL, __ATOMIC_RELAXED);
+      ClearCache(address, (void *)((addr_t)address + buffer_size));
+      if (r213_self <= 3 || (r213_self % 100) == 0)
+        printf("[R213] vm_write OK @%p size=%u (self=%lu fail=%lu)\n",
+               address, buffer_size, r213_self, r213_fail);
+      return 0;
     }
-  }
-  if (r158_done) {
-    ClearCache(address, (void *)((addr_t)address + buffer_size));
-    return 0;
+    __atomic_add_fetch(&r213_fail, 1UL, __ATOMIC_RELAXED);
+    printf("[R213] !! vm_write FAIL @%p size=%u wr=%d rd=%d —— 签名页无合法写入路径，"
+           "hook 未安装，不回退 brk/remap (self=%lu fail=%lu)\n",
+           address, buffer_size, (int)wr, (int)rd, r213_self, r213_fail);
+    /* 明确失败：绝不假装成功，也绝不回退到会制造 prot=0 死页的 remap/inplace */
+    return -1;
   }
 #endif
 
+  /* [R213] 以下代码（R159 remap / inplace vm_protect）在 iOS ARM64 生产构建中
+     已不可达 —— 上方 R213 块无条件 return 0/-1，绝不回退到会制造 prot=0 死页的
+     remap/inplace。此处仅为非 iOS / 非 ARM64 的桌面 Dobby 保留原始行为，以及
+     作为历史源码归档。iOS 真机上不会执行到本段任何一行。 */
+#if !(defined(__APPLE__) && defined(TARGET_ARCH_ARM64))
   int orig_prot = 0;
   int orig_max_prot = 0;
   int share_mode = 0;
@@ -657,4 +582,5 @@ PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) 
   ClearCache(address, (void *)((addr_t)address + buffer_size));
 
   return 0;
+#endif  /* [R213] !(APPLE && ARM64) 桌面/归档段结束 */
 }

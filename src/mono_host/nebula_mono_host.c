@@ -540,8 +540,8 @@ static void load_cfg(const char *dir) {
            cctor.skip_bad=0 -> 关闭 object.c 坏链拦截(复现 R195 活锁用于对比)。 */
         else if (!strcmp(k, "cctor.mode"))               setenv("NEBULA_CCTOR_MODE", v, 1);
         else if (!strcmp(k, "cctor.skip_bad"))           setenv("NEBULA_CCTOR_SKIP_BAD", v, 1);
-        /* [R200] memexec.enable=0 -> 关闭"从内存执行"，回退 brk 代写旧路（默认开）。
-           NEBULA_BRK=1 也可在关掉 memexec 后强制恢复 brk，便于 A/B 对比。 */
+        /* [R213] memexec.enable 已废弃（R200 匿名页 + brk 代写均已移除）。
+           保留解析仅为兼容旧 cfg 文件，Dobby 写页现统一走 vm_write，不受此项影响。 */
         else if (!strcmp(k, "memexec.enable"))           setenv("NEBULA_MEMEXEC", v, 1);
     }
     fclose(f);
@@ -3000,7 +3000,7 @@ static void neb_install_mach_trap(void)
        这就是历次崩溃 [mach-exc] 0 条的根源。thread 级端口优先级高于 task 级，debugserver
        抢不走。崩溃发生在 BepInEx/mono 后建的后台线程，boot 时不存在，故起后台线程每
        0.5s 用 task_threads 枚举所有线程补装。只监听 BAD_ACCESS|BAD_INSTRUCTION —— 不碰
-       SIGTRAP(brk #0x70 代写走 signal)，对 R163 代写零影响。纯诊断，回复 KERN_FAILURE
+       SIGTRAP（R213 起已无 brk 代写，无需监听/放行）。纯诊断，回复 KERN_FAILURE
        照常转 signal 给 mono，崩溃行为一字不变。 */
     if (pthread_create(&t, NULL, neb_r176_thread_ports_refresh, NULL) == 0)
         pthread_detach(t);
@@ -3265,97 +3265,25 @@ static void neb_r160_clear_cs_hard(void)
 #endif
 }
 
-/* [R162] 调试器代写（brk #0x70）全局开关 —— 定义给 Dobby 的 code-patch-tool-darwin.o 引用。
- *
- * 背景：iOS 18.4+ TXM 堵 "non-debugger initiated debug mapping"，app 自己写签名
- * __TEXT 全崩（R157/158/159）。Geode SDK 在 iOS 26 量产验证的正解：app 发 brk #0x70
- * 陷入调试器，由 debugserver（持 com.apple.private.cs.debugger）用 GDB M 命令写内存，
- * 写的是调试器、TXM 放行、页权限全程不变（RX 保持 RX），无 prot=0 死页。
- *
- * 开关语义（R162b 自动化 / 0 降级 / 0 新崩溃面）：
- *   - 自动检测：进程被调试器 attach（P_TRACED）=> 认为玩家是用 StikDebug
- *     "Enable JIT and run script" 启动的，脚本已挂载 => 自动启用 brk。
- *     玩家无需设任何环境变量，点 AU 图标（或 StikDebug 里 Enable JIT）即全自动。
- *   - 未被 attach => 保持 0，Dobby 走 R158/R159 原有路径，行为与旧版完全一致。
- *     （直接点图标普通启动、没脚本接 brk 的情况绝不会发 brk，不会 EXC_BREAKPOINT。）
- *   - 逃生覆盖：NEBULA_BRK=0 强制关、NEBULA_BRK=1 强制开（排障用，正常不用设）。
- *   为什么可以自动：P_TRACED 是内核对"本进程正被 ptrace attach"的如实反映，
- *   探测它不发射任何异常/信号，跟"探测性 brk"完全不同，无崩溃风险。
- */
+/* [R213] BRK / Geode.js 调试器代写已彻底移除 ---------------------------------------
+   R212 及以前：app 发 brk #0x70 陷入 StikDebug Geode.js 脚本，由 debugserver 用
+   GDB M 命令逐次代写签名页。每次 hook 一次同步握手，脚本在 M4 上一旦卡住整机死。
+
+   R213 起（iOS 18.6+ 实测分支）：
+   · Dobby 写页统一走 R158 vm_write + vm_read 读回校验（见 code-patch-tool-darwin.cc.patched）
+     —— CS_DEBUGGED 态下内核放行 vm_write 写已映射签名页，全程不改页权限、无 brk、无脚本。
+   · 不再有 brk 陷入原语、不再读 x0/x1/x2、不再发 M 命令、不再 pc+4、不再等外部脚本。
+   · 写失败明确 return -1 + 日志（self/fail 计数），绝不假装成功、绝不回退到会制造死页的 remap。
+   · StikDebug 只保留开机那一次 JIT 授权（CS_DEBUGGED），不再需要任何脚本。
+
+   历史实现（neb_r162_is_attached / neb_r162_init_brk / nebula_break_write / R175 分块代写）
+   完整保留在 git 归档 commit 157c323 及之前，不参与生产构建。
+
+   下面两个全局变量仅为符号兼容保留（恒 0）：Dobby 生产代码已不再 extern 它们。
+   任何残留读取都会拿到 0 = 关闭，绝不会意外触发 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
-/* [R212] iOS 26+ TXM 死路回滚：
-   R200 匿名页自写(cur=RW,max=RWX)写完 restore_rx 想加回 X，但 iOS 26+ A15/M2+
-   的 TXM 不允许 app 给【自己 map 的匿名页】授予执行权限 —— mach_vm_protect(RX)
-   静默失败，页停在 prot=0x3 max=0x3 X=0，CPU 跳进去取指 = sig=10 野指针
-   （R210/R211 真机 fault页 0x200504000 逐字相同，就是这块匿名页）。
-   Phigros 8 实验 + R162/R163 真机 332 次成功已证：iOS 26+ 写签名页只有
-   debugger 代写一条路（brk #0x70 / Geode.js，写的是调试器，TXM 放行）。
-   故 R212 默认关 memexec、恢复 brk 代写。NEBULA_MEMEXEC=1 保留逃生口。 */
-int nebula_memexec_enabled = 0;
-int nebula_brk_enabled = 0;
-
-static int neb_r162_is_attached(void)
-{
-    /* [R162c 真修] 判据从 P_TRACED 改成 CS_DEBUGGED：
-       R162b 真机铁证：csflags=0x32003005 CS_DEBUGGED=1（StikDebug 已 attach），
-       但 P_TRACED=0 → 误判"未 attach" → brk 没启用 → 走回 R158 旧路径 → SIGBUS。
-       根因：StikDebug 走 mach task port + 异常端口 attach，不设置 ptrace 的
-       P_TRACED 标志。CS_DEBUGGED 才是内核认的"本进程被调试器持有"权威位。
-       主判据 CS_DEBUGGED；P_TRACED 保留为 ptrace 式调试器兜底。 */
-    int csflags = 0;
-    if (csops(getpid(), CS_OPS_STATUS, &csflags, sizeof(csflags)) == 0 &&
-        (csflags & CS_DEBUGGED))
-        return 1;
-
-    struct kinfo_proc info;
-    memset(&info, 0, sizeof(info));
-    size_t len = sizeof(info);
-    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
-    if (sysctl(mib, 4, &info, &len, NULL, 0) == 0 && len > 0)
-        return (info.kp_proc.p_flag & P_TRACED) ? 1 : 0;
-    return 0;
-}
-
-static void neb_r162_init_brk(void)
-{
-    /* [R212] R200 匿名页在 iOS 26+ 被 TXM 掐死（restore_rx 加不回 X，野指针 sig=10）。
-       默认改走 brk 调试器代写（R162/R163，Geode.js 协议，iOS 26 唯一可行路）。
-       NEBULA_MEMEXEC=1 才强制回匿名页（老 iOS/老芯片 A/B 对比逃生口）。 */
-    const char *me = getenv("NEBULA_MEMEXEC");
-    nebula_memexec_enabled = (me && *me == '1') ? 1 : 0;
-    hlog(nebula_memexec_enabled
-         ? "[host][r212] ★ 从内存执行强制启用（NEBULA_MEMEXEC=1，A/B 逃生口；iOS 26+ 会野指针崩）"
-         : "[host][r212] 从内存执行已关闭（iOS 26+ TXM 死路）—— 走 brk 调试器代写");
-
-    const char *e = getenv("NEBULA_BRK");
-    /* [R200] memexec 开启时强制关 brk：两条路互斥，绝不并发 332 次握手 */
-    if (nebula_memexec_enabled) {
-        nebula_brk_enabled = 0;
-        hlog("[host][r200] brk 代写已自动关闭（memexec 优先），StikDebug 脚本不再需要代写");
-        return;
-    }
-    if (e && *e == '0') {
-        nebula_brk_enabled = 0;
-        hlog("[host][r162] brk 代写被强制关闭（NEBULA_BRK=0）—— Dobby 走 R158/R159 原有写页路径");
-        return;
-    }
-    if (e && *e == '1') {
-        nebula_brk_enabled = 1;
-        hlog("[host][r162] ★ brk #0x70 调试器代写已强制启用（NEBULA_BRK=1）");
-        return;
-    }
-    /* 默认：按 P_TRACED 自动判定，无需任何手动设置 */
-    int attached = neb_r162_is_attached();
-    nebula_brk_enabled = attached ? 1 : 0;
-    if (attached)
-        hlog("[host][r162] ★ brk #0x70 调试器代写已自动启用（检测到调试器 attach：CS_DEBUGGED/P_TRACED，"
-             "StikDebug 脚本已 attach）—— 玩家无需设环境变量，全自动");
-    else
-        hlog("[host][r162] brk 代写未启用（CS_DEBUGGED=0 且 P_TRACED=0，未被调试器 attach）—— "
-             "Dobby 走 R158/R159 原有写页路径；用 StikDebug \"Enable JIT and run script\" 启动本 App 即自动启用");
-}
-#else
-/* 非 iOS：Dobby 的 brk 分支不编译，符号无需定义 */
+int nebula_memexec_enabled = 0;   /* [R213] 恒 0：R200 匿名页已移除 */
+int nebula_brk_enabled = 0;       /* [R213] 恒 0：brk 代写已移除 */
 #endif
 
 // 返回 1 = JIT 已就绪；返回 0 = 超时仍未就绪（调用方应优雅退出，别硬崩）。
@@ -4611,7 +4539,7 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][r169] 真机 R167 抓栈铁证：T0b=SIGSEGV，pc ldr x1,[x1] x1=0，cctor 末行 Il2CppInterop.Runtime.Il2CppException。");
         hlog("[host][r169] 根因（与 R123/R125/R132 同族）：BuildMessage 调 new Il2CppSystem.Exception + val.ToString(false,true)；该 ToString 是 native method，NativeMethodInfoPtr 之于 Il2CppSystem.Exception..cctor 初始化，而该 cctor 被 R130 白名单 DEFER 成 no-op -> 指针=0 -> il2cpp_runtime_invoke(0) 解引用 method->methodPointer -> SIGSEGV。转换器构造异常消息时自己崩，与 brk/脚本/签名页/PatchAll 主逻辑无关。");
         hlog("[host][r169] 修法：构建期 patch Il2CppInterop.Runtime.dll 的 BuildMessage，截断坏链，在 Encoding.UTF8.GetString 后直接 ret —— 保留 il2cpp_format_exception 的真实异常消息，去掉需坏 native method 的 IL2CPP stack trace 文本。R91 内容指纹自动让设备重释放 interop，无需手动操作。");
-        hlog("[host][r169] 真机验收：boot 出现本 banner；不再崩于 Il2CppException cctor / seq≈164；PatchAll 跑满、sceneLoaded 注册完成、进 NOS 大厅；brk 代写仍由 R163 dylib 负责（dylib 本体未改）。");
+        hlog("[host][r169] 真机验收：boot 出现本 banner；不再崩于 Il2CppException cctor / seq≈164；PatchAll 跑满、sceneLoaded 注册完成、进 NOS 大厅；[R213 更新] brk 代写已移除，写页统一走 vm_write+读回校验。");
         hlog("[host][r170] ===== 包络式根治：BuildMessage 纯托管化（纠正 R169 base 判断误解，iOS/mono 跨版本/设备通用）=====");
         hlog("[host][r170] 真机 BUILD=0baa9de：R169 生效(PatchAll 满 seq=160 ok=158)，但仍崩在 cctor-init Il2CppException 之后 pc=0x3012773e2c(mono JIT 段)。");
         hlog("[host][r170] 纠正：Cecil 元数据权威 Il2CppException : System.Exception(纯托管)，构造 base(BuildMessage)->System.Exception::.ctor(string) 无 native 依赖，R169 所述 base 坏链不成立；ilspycmd 把两个 namespace 的 Exception 都简写误导了。");
@@ -4775,12 +4703,14 @@ static void *boot_thread_impl(void *arg) {
        必须在 mono_jit_init 之前：Dobby/Ill2CppInterop 的 inline hook 在 PatchAll
        阶段才写签名页，标志位需在那之前就位。纯诊断+解锁，失败零影响。 */
     neb_r160_clear_cs_hard();
-    /* [R162] brk 代写开关必须在 mono_jit_init / PatchAll 之前就位（Dobby inline hook
-       在 PatchAll 阶段才触发，标志需在那之前设好）。纯开关，失败零影响。 */
+    /* [R213] brk/Geode.js 代写已彻底移除。Dobby 写页统一走 R158 vm_write +
+       读回校验（见 code-patch-tool-darwin.cc.patched），不再有开关、不再等脚本。
+       这里只打一条明确日志，确认生产构建不含任何 brk 依赖。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
-    neb_r162_init_brk();
+    hlog("[host][R213] BRK/Geode.js 代写已移除 —— Dobby 写页统一走 vm_write+读回校验，"
+         "不再依赖调试器脚本、不会再因脚本卡住拖死整机");
 #endif
-    neb_trace("[host][R193] 即将调用 mono_jit_init（冒烟/R160/R162 已过）");
+    neb_trace("[host][R193] 即将调用 mono_jit_init（冒烟/R160/R213 已过）");
     MonoDomain *domain = mono_jit_init("NebulaHost");
     neb_trace("[host][R193] mono_jit_init 返回");
     if (!domain) { hlog("[host] !! mono_jit_init failed"); free(dir); return NULL; }
