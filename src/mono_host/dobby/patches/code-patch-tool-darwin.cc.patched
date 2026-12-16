@@ -47,8 +47,77 @@ static bool nebula_vm_read_page(void *src, void *dst, vm_size_t len) {
    GDB RSP 的 M 命令代写签名页。每次 hook 一次同步握手，脚本在 M4 上一旦卡住
    整机死、只能重启。R213 起生产构建不再含任何 brk 陷入原语、不再读 x0/x1/x2、
    不再等外部脚本：写页统一走本文件 R158 的 vm_write + vm_read 读回校验。
-   历史实现完整保留在 git 归档 (commit 157c323 及之前)，但不参与生产构建。 */
+   历史实现完整保留在 git 归档 (commit 157c323 及之前)，但不参与生产构建。
+
+   [R214 复活·批量 brk] R213 真机铁证：iOS 18.6 上 154 次 vm_write 全部 wr=1(InvalidAddress)，
+   app 自写签名页从此版本到 26 全死，brk 是唯一写入路径。但 R212 每 hook 一次 brk
+   =154 次同步握手，脚本在 M4 上一次卡住整机死。R214 把"逐个 brk"改成"攒批 brk"：
+   vm_write 失败不再立刻 brk，而是把 {dest,bytes} 拷进下方批量队列；攒够阈值或
+   PatchAll 结束时导出函数发【一次】brk，脚本一次读入整批、循环 M 写回、一次 pc+4。
+   握手次数从 154 压到个位数，卡死暴露面同数量级下降。 */
 #endif
+
+/* [R214] 批量 brk 代写队列 ----------------------------------------------------------
+   协议（app <-> StikDebug Geode.js 脚本）：
+     单次写  : x0=dest, x1=src, x2=size(< 0x80000000)         —— 旧 R162 协议，保留兼容
+     批量 flush: x0=batch[] 基址, x1=count, x2=0x80000000|count —— 高位标记批量
+   脚本读 x2 最高位判批量：是则按 count 个 {dest,size,data[64]} 结构逐条 M 写回。
+   每个 hook 的 detour 只有 16~48 字节，data[64] 足够；最多 512 项覆盖 154 hook。
+   队列只在 PatchAll 单线程安装期写入（DobbyCodePatch 串行调用），无需加锁。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+#define NEBULA_BRK_BATCH_MAGIC 0x80000000u
+#define NEBULA_BRK_BATCH_MAX   512
+#define NEBULA_BRK_DATA_CAP    64
+struct NebulaBrkItem {
+  void    *dest;                 /* 目标签名页地址 */
+  uint32_t size;                 /* 实际字节数 */
+  uint8_t  data[NEBULA_BRK_DATA_CAP];  /* detour 字节深拷贝（buffer 是临时栈区） */
+};
+/* 布局必须精确 80 字节：Geode.js 脚本按 {dest:8}{size:4}{data:64}{pad:4} 解析。 */
+static_assert(sizeof(NebulaBrkItem) == 80, "R214 batch item must be 80 bytes");
+static NebulaBrkItem g_nebula_brk_batch[NEBULA_BRK_BATCH_MAX];
+static uint32_t       g_nebula_brk_count = 0;
+static unsigned long  g_nebula_brk_flushes = 0;   /* 已发送 brk 批次数（真机验收看这个数） */
+
+/* app 侧是否启用批量 brk（host 按 CS_DEBUGGED 判定后写 1）。Dobby.o 与 host.o 链接同一 dylib。 */
+extern "C" int nebula_batch_brk_enabled;
+
+/* naked + noinline + optnone：无 prologue 动寄存器，x0/x1/x2 原样递给 brk handler。 */
+__attribute__((noinline, optnone, naked))
+static void nebula_break_write_batch(void *batch, uint32_t count, uint32_t magic) {
+  __asm__ volatile("brk #0x70\n"
+                   "ret\n");
+}
+
+/* 入队一个写请求。buffer 是 Dobby 临时栈区，必须深拷贝。返回 1=已入队, 0=队列满。 */
+static int nebula_brk_enqueue(void *dest, const uint8_t *buffer, uint32_t size) {
+  if (g_nebula_brk_count >= NEBULA_BRK_BATCH_MAX || size > NEBULA_BRK_DATA_CAP) return 0;
+  NebulaBrkItem *it = &g_nebula_brk_batch[g_nebula_brk_count++];
+  it->dest = dest;
+  it->size = size;
+  __builtin_memcpy(it->data, buffer, size);
+  return 1;
+}
+
+/* 把当前队列一次性交给脚本代写，返回后脚本已写完全部条目并 pc+4。
+   由 DobbyCodePatch 在攒够阈值时调用，或 host 在 PatchAll 结束时兜底调用。 */
+extern "C" void nebula_brk_flush_batch(void) {
+  uint32_t n = g_nebula_brk_count;
+  if (n == 0) return;
+  g_nebula_brk_flushes++;
+  printf("[R214] brk flush#%lu: %u writes in ONE brk (vs %u individual brks)\n",
+         g_nebula_brk_flushes, n, n);
+  ClearCache(g_nebula_brk_batch, (void *)((addr_t)g_nebula_brk_batch + sizeof(NebulaBrkItem) * n));
+  nebula_break_write_batch(g_nebula_brk_batch, n, NEBULA_BRK_BATCH_MAGIC | n);
+  /* 脚本已逐条 M 写回并完成 pc+4；本轮 batch 消费完毕 */
+  printf("[R214] brk flush#%lu POST: batch done, %u writes applied\n",
+         g_nebula_brk_flushes, n);
+  g_nebula_brk_count = 0;
+}
+
+/* 攒够阈值就自动 flush，避免单批过大卡死；阈值 48 批 => 一次 brk 写 48*64B≈3KB。 */
+#define NEBULA_BRK_FLUSH_THRESHOLD 48
+#endif  /* APPLE && ARM64 — R214 批量队列 */
 
 /* [R146 NEBULA iOS] 根治 SIGBUS：DobbyCodePatch 上游 remap 分支用
    mach_vm_remap(VM_FLAGS_OVERWRITE|FIXED) 原地替换代码页页表项。真机 BUILD=335b334c
@@ -429,6 +498,22 @@ PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) 
       return 0;
     }
     __atomic_add_fetch(&r213_fail, 1UL, __ATOMIC_RELAXED);
+
+    /* [R214] vm_write 失败（iOS 18.6/26 签名页常态）→ 入批量 brk 队列，
+       不再逐个 brk、不再假装成功。攒够阈值发一次 brk 让脚本批量写回。
+       返回 0 表示"已排队待写"——hook 会在本批 flush 后真正生效（PatchAll 安装期，
+       被 patch 的方法此时尚未被调用，延迟到批 flush 生效语义等价）。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+    if (nebula_batch_brk_enabled && nebula_brk_enqueue(address, buffer, buffer_size)) {
+      printf("[R214] queued @%p size=%u (batch=%u, self=%lu fail=%lu)\n",
+             address, buffer_size, g_nebula_brk_count, r213_self, r213_fail);
+      if (g_nebula_brk_count >= NEBULA_BRK_FLUSH_THRESHOLD)
+        nebula_brk_flush_batch();
+      return 0;   /* 已排队，待批量 flush 时真实写入 */
+    }
+    printf("[R214] !! enqueue FAIL @%p size=%u (batch_brk=%d) —— 队列满或未启用，hook 未安装\n",
+           address, buffer_size, (int)nebula_batch_brk_enabled);
+#endif
     printf("[R213] !! vm_write FAIL @%p size=%u wr=%d rd=%d —— 签名页无合法写入路径，"
            "hook 未安装，不回退 brk/remap (self=%lu fail=%lu)\n",
            address, buffer_size, (int)wr, (int)rd, r213_self, r213_fail);

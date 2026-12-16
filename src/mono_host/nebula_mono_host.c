@@ -3283,7 +3283,34 @@ static void neb_r160_clear_cs_hard(void)
    任何残留读取都会拿到 0 = 关闭，绝不会意外触发 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
 int nebula_memexec_enabled = 0;   /* [R213] 恒 0：R200 匿名页已移除 */
-int nebula_brk_enabled = 0;       /* [R213] 恒 0：brk 代写已移除 */
+int nebula_brk_enabled = 0;       /* [R213] 恒 0：保留符号兼容，R214 走批量开关 */
+
+/* [R214] 批量 brk 代写开关 —— 定义给 code-patch-tool-darwin.o 引用。
+   R213 真机：154 次 vm_write 全 wr=1(InvalidAddress)，签名页自写在 18.6/26 全死。
+   R214 恢复 brk 但改为攒批（每 ~48 hook 一次 brk + PatchAll 结束兜底），
+   握手从 154 压到个位数。按 CS_DEBUGGED（调试器 attach）自动启用：
+   玩家照旧 StikDebug "Enable JIT and run script" 启动即全自动，无需设环境变量。
+   NEBULA_BRK_BATCH=0 可强制关闭（排障/无脚本场景，此时 hook 装不上、不假装成功）。 */
+int nebula_batch_brk_enabled = 0;
+extern void nebula_brk_flush_batch(void);   /* code-patch-tool-darwin.o，PatchAll 后兜底 */
+
+#include <sys/sysctl.h>
+static int neb_r214_is_attached(void)
+{
+    /* CS_DEBUGGED 是内核认的"本进程被调试器持有"权威位（R162c 真机验证过：
+       StikDebug attach 走 mach task port，CS_DEBUGGED=1 但 P_TRACED=0）。 */
+    int csflags = 0;
+    if (csops(getpid(), CS_OPS_STATUS, &csflags, sizeof(csflags)) == 0 &&
+        (csflags & CS_DEBUGGED))
+        return 1;
+    struct kinfo_proc info;
+    memset(&info, 0, sizeof(info));
+    size_t len = sizeof(info);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
+    if (sysctl(mib, 4, &info, &len, NULL, 0) == 0 && len > 0)
+        return (info.kp_proc.p_flag & P_TRACED) ? 1 : 0;
+    return 0;
+}
 #endif
 
 // 返回 1 = JIT 已就绪；返回 0 = 超时仍未就绪（调用方应优雅退出，别硬崩）。
@@ -4703,12 +4730,28 @@ static void *boot_thread_impl(void *arg) {
        必须在 mono_jit_init 之前：Dobby/Ill2CppInterop 的 inline hook 在 PatchAll
        阶段才写签名页，标志位需在那之前就位。纯诊断+解锁，失败零影响。 */
     neb_r160_clear_cs_hard();
-    /* [R213] brk/Geode.js 代写已彻底移除。Dobby 写页统一走 R158 vm_write +
-       读回校验（见 code-patch-tool-darwin.cc.patched），不再有开关、不再等脚本。
-       这里只打一条明确日志，确认生产构建不含任何 brk 依赖。 */
+    /* [R214] 批量 brk 代写开关必须在 mono_jit_init / PatchAll 之前就位。
+       vm_write 在 18.6/26 上对签名页全失败（R213 真机 154/154 wr=1），
+       恢复 brk 但攒批：每 ~48 hook 一次 brk + PatchAll 结束兜底一次，
+       握手从 154 压到个位数，脚本卡死暴露面同数量级下降。
+       未检测到调试器（无脚本接 brk）时保持 0 —— 绝不发无人接的 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
-    hlog("[host][R213] BRK/Geode.js 代写已移除 —— Dobby 写页统一走 vm_write+读回校验，"
-         "不再依赖调试器脚本、不会再因脚本卡住拖死整机");
+    {
+        const char *nb = getenv("NEBULA_BRK_BATCH");
+        if (nb && *nb == '0') {
+            nebula_batch_brk_enabled = 0;
+            hlog("[host][R214] 批量 brk 被强制关闭（NEBULA_BRK_BATCH=0）——"
+                 "签名页 hook 将无法安装，仅供无脚本排障");
+        } else if (neb_r214_is_attached()) {
+            nebula_batch_brk_enabled = 1;
+            hlog("[host][R214] ★ 批量 brk 代写已启用（CS_DEBUGGED/P_TRACED 检测到调试器）——"
+                 "vm_write 失败的签名页 hook 攒批后一次 brk 写回，握手 154→个位数");
+        } else {
+            nebula_batch_brk_enabled = 0;
+            hlog("[host][R214] 批量 brk 未启用（未检测到调试器 attach）——"
+                 "用 StikDebug \"Enable JIT and run script\" 启动本 App 即自动启用");
+        }
+    }
 #endif
     neb_trace("[host][R193] 即将调用 mono_jit_init（冒烟/R160/R213 已过）");
     MonoDomain *domain = mono_jit_init("NebulaHost");
@@ -5310,6 +5353,18 @@ static void nebula_r56_invoke_manual_execute(void) {
     g_r97b_stage = R97B_ST_DONE;                 /* [R97b] Execute 已返回 */
     printf("[r97b][stage] NebulaManualExecute 已返回，patch 终值 seq=%u ok=%u down=%u\n",
            g_r97b_patch_seq, g_r97b_patch_ok, g_r97b_patch_down);
+    /* [R214] PatchAll 全部装完 —— 兜底 flush 尾部不足阈值(48)的排队 hook。
+       阈值触发的批次此前已逐批 flush；这里把最后 <48 个一次写完。
+       此刻所有被 patch 的方法都还没在游戏里被调用，批量生效语义等价逐个 brk。 */
+#if TARGET_OS_IPHONE && defined(__APPLE__)
+    if (nebula_batch_brk_enabled) {
+        printf("[host][R214] PatchAll 结束，兜底 flush 尾部排队 hook\n");
+        fflush(NULL);
+        nebula_brk_flush_batch();
+        printf("[host][R214] 兜底 flush 完成\n");
+        fflush(NULL);
+    }
+#endif
     fflush(NULL);
     if (exc) {
         fprintf(stderr, "[host][r56] !! managed 抛出异常（类型见下）：\n");

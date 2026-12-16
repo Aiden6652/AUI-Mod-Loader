@@ -1,16 +1,16 @@
 // ============================================================================
-// ⚠️ [R213] 已废弃 —— 生产加载器不再需要此脚本，请勿加载 ⚠️
-//
-// 本脚本是 R162~R212 时代配合 brk #0x70 代写签名页的调试器 handler。
-// 它在 M4 上的致命问题：脚本一旦卡住/异常，整个 iPad 系统冻结，只能重启。
-// R213 起 Dobby 写页统一走 vm_write + vm_read 读回校验，不再发 brk、
-// 不再等脚本代写。StikDebug 只需开机那一次 JIT 授权即可。
-//
-// 本文件仅作历史归档保留（详细过程见 git commit 157c323 及之前）。
-// 加载它不会有任何作用，反而可能干扰调试会话 —— 不要加载。
+// StikDebug Script — Nebula iOS brk #0x70 签名页代写 handler  [R214 批量版]
 // ============================================================================
-// 以下为原始 R192 脚本内容（归档）：
-// StikDebug Script — Nebula iOS brk #0x70 签名页代写 handler  [R192 永生版]
+// [R214] R213 真机证伪：iOS 18.6 上 154 次 vm_write 全 wr=1(InvalidAddress)，
+// app 自写签名页 18.4+/26 全死，brk 调试器代写是唯一写入路径。
+// R214 保留 brk 但改【攒批】：dylib 把要写的 hook 攒进队列（每 ~48 个一批），
+// 一次 brk 陷入把整批交给本脚本，本脚本一次读入整批、逐条 M 写回、一次 pc+4。
+// 握手次数从 154 压到个位数 —— M4 上脚本卡死拖死整机的暴露面同数量级下降。
+//
+// 寄存器约定（AAPCS64）：
+//   批量 flush : x0=batch[] 基址, x1=count, x2=0x80000000|count（最高位=批量标志）
+//   单次写(兼容): x0=dest, x1=src, x2=size（size<0x80000000）
+// batch[] 每项 80 字节小端结构：{dest:u64 @+0}{size:u32 @+8}{data:64B @+12}{pad:4}
 // ============================================================================
 // 用途：配合 libnebula_standard.dylib，让 Il2CppInterop 的 inline hook
 //       能写进 UnityFramework 的签名 __TEXT 页（iOS 18.4+/26 上 app 自己写不了）。
@@ -81,6 +81,61 @@ function advancePC(pcNum, tid) {
 	if (pcNum === null || !tid) return false;
 	let r = cmd(`P20=${numberToLittleEndianHexString(pcNum + 4n)};thread:${tid};`);
 	return r !== null;
+}
+
+// [R214] 从 hex 串的指定字节偏移读无符号整数（小端，GDB m 命令返回的是原始内存 hex）。
+function readLE(hexStr, byteOff, nBytes) {
+	let v = 0n;
+	for (let i = 0; i < nBytes; i++) {
+		const b = parseInt(hexStr.substr((byteOff + i) * 2, 2), 16);
+		if (isNaN(b)) return null;
+		v |= BigInt(b) << BigInt(8 * i);
+	}
+	return v;
+}
+
+// [R214] 从 GDB 的 m 命令分块读一段进程内存，拼成完整 hex 串。
+function readMemHex(addr, len) {
+	let out = "";
+	for (let off = 0n; off < len; off += CHUNK_SIZE) {
+		let n = off + CHUNK_SIZE <= len ? CHUNK_SIZE : len - off;
+		let r = cmd(`m${(addr + off).toString(16)},${n.toString(16)}`);
+		if (!r || !/^[0-9a-fA-F]+$/.test(r)) return null;
+		out += r;
+	}
+	return out;
+}
+
+// [R214] 批量代写：x0=batch 基址, count=批量条目数。每项 80 字节：
+//   {dest:u64 @+0}{size:u32 @+8}{data:64B @+12}{pad:4 @+76}
+// 一次读入整批 -> 逐条 M 写回 -> 由调用方统一 advancePC 一次。
+function writeBatch(batchAddr, count) {
+	const ITEM = 80n;
+	const DATA_OFF = 12n;
+	const total = count * ITEM;
+	const hex = readMemHex(batchAddr, total);
+	if (hex === null) {
+		log(`[Nebula][R214] !! 批量读失败 addr=0x${batchAddr.toString(16)} count=${count}`);
+		return 0;
+	}
+	let ok = 0;
+	for (let i = 0n; i < count; i++) {
+		const base = i * ITEM;
+		const dest = readLE(hex, Number(base), 8);
+		const size = readLE(hex, Number(base + 8n), 4);
+		if (dest === null || size === null || size === 0n || size > 64n) {
+			log(`[Nebula][R214] !! 条目#${i} 解析异常 dest=${dest} size=${size}`);
+			continue;
+		}
+		const dataHex = hex.substr(Number(base + DATA_OFF) * 2, Number(size) * 2);
+		const wr = cmd(`M${dest.toString(16)},${size.toString(16)}:${dataHex}`);
+		if (wr === "OK") {
+			ok++;
+		} else {
+			log(`[Nebula][R214] !! 条目#${i} 写失败 dest=0x${dest.toString(16)} resp=${wr}`);
+		}
+	}
+	return ok;
 }
 
 let pid = get_pid();
@@ -162,6 +217,19 @@ while (true) {
 		continue;
 	}
 	invalidBreakpoints = 0;
+
+	// [R214] 批量 flush 分支：x2 最高位=1（0x80000000|count）。
+	//   x0 = batch[] 基址, x1 = count, x2 = 0x80000000|count。
+	//   一次读入整批、逐条 M 写回、一次 pc+4 —— 握手从每 hook 一次压到每批一次。
+	if ((sizeNum & 0x80000000n) !== 0n) {
+		const count = srcNum;   // x1 = 条目数
+		log(`[Nebula][R214] ===== 批量 flush: batch=0x${destNum.toString(16)} count=${count} =====`);
+		const ok = writeBatch(destNum, count);
+		validPatches += ok;
+		log(`[Nebula][R214] 批量完成: ${ok}/${count} 写入成功，累计 ${validPatches} 条`);
+		advancePC(pcNum, tid);   // 一次 pc+4 跳过 brk（不是每条一次）
+		continue;
+	}
 
 	log(`[Nebula] patch #${validPatches + 1}: dest=0x${destNum.toString(16)} src=0x${srcNum.toString(16)} size=0x${sizeNum.toString(16)}`);
 
