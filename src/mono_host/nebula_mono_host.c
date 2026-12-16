@@ -3283,9 +3283,15 @@ static void neb_r160_clear_cs_hard(void)
  *   探测它不发射任何异常/信号，跟"探测性 brk"完全不同，无崩溃风险。
  */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
-/* [R200] 从内存执行：把签名 __TEXT 目标页换匿名页，vm_write 直写，0 brk 0 卡死。
-   由 cfg memexec.enable 控制，默认 1（开）。失败自动回退 brk/R158/R159 原路径。 */
-int nebula_memexec_enabled = 1;
+/* [R212] iOS 26+ TXM 死路回滚：
+   R200 匿名页自写(cur=RW,max=RWX)写完 restore_rx 想加回 X，但 iOS 26+ A15/M2+
+   的 TXM 不允许 app 给【自己 map 的匿名页】授予执行权限 —— mach_vm_protect(RX)
+   静默失败，页停在 prot=0x3 max=0x3 X=0，CPU 跳进去取指 = sig=10 野指针
+   （R210/R211 真机 fault页 0x200504000 逐字相同，就是这块匿名页）。
+   Phigros 8 实验 + R162/R163 真机 332 次成功已证：iOS 26+ 写签名页只有
+   debugger 代写一条路（brk #0x70 / Geode.js，写的是调试器，TXM 放行）。
+   故 R212 默认关 memexec、恢复 brk 代写。NEBULA_MEMEXEC=1 保留逃生口。 */
+int nebula_memexec_enabled = 0;
 int nebula_brk_enabled = 0;
 
 static int neb_r162_is_attached(void)
@@ -3312,12 +3318,14 @@ static int neb_r162_is_attached(void)
 
 static void neb_r162_init_brk(void)
 {
-    /* [R200] 先读 memexec 开关：默认 1。NEBULA_MEMEXEC=0 可关，回到 brk 代写旧路。 */
+    /* [R212] R200 匿名页在 iOS 26+ 被 TXM 掐死（restore_rx 加不回 X，野指针 sig=10）。
+       默认改走 brk 调试器代写（R162/R163，Geode.js 协议，iOS 26 唯一可行路）。
+       NEBULA_MEMEXEC=1 才强制回匿名页（老 iOS/老芯片 A/B 对比逃生口）。 */
     const char *me = getenv("NEBULA_MEMEXEC");
-    nebula_memexec_enabled = (me && *me == '0') ? 0 : 1;
+    nebula_memexec_enabled = (me && *me == '1') ? 1 : 0;
     hlog(nebula_memexec_enabled
-         ? "[host][r200] ★ 从内存执行已启用（签名页换匿名页，vm_write 直写，0 brk）"
-         : "[host][r200] 从内存执行已关闭（NEBULA_MEMEXEC=0）—— 回退 brk 代写");
+         ? "[host][r212] ★ 从内存执行强制启用（NEBULA_MEMEXEC=1，A/B 逃生口；iOS 26+ 会野指针崩）"
+         : "[host][r212] 从内存执行已关闭（iOS 26+ TXM 死路）—— 走 brk 调试器代写");
 
     const char *e = getenv("NEBULA_BRK");
     /* [R200] memexec 开启时强制关 brk：两条路互斥，绝不并发 332 次握手 */

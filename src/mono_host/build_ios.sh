@@ -711,6 +711,24 @@ if command -v dotnet >/dev/null 2>&1; then
     echo "   [R210] ✗ 找不到 $D210_PROJ 或 prebuilt-interop 目录，拒绝产出" >&2; exit 1
   fi
 
+  # [R212] get_TypeHandle null guard（治本·源头一处覆盖全部调用点）：
+  #   R210/R211 真机崩链 Il2CppClassPointerStore<AsyncOperationHandle<T>>.cctor
+  #     -> AsyncOperationHandle<T>..cctor -> MakeGenericType=null
+  #     -> Il2CppSystem.Type.get_TypeHandle() 在 null this 上调 NotNull -> NRE。
+  #   按类名打 cctor 是打地鼠（R209 CPS<T> / R210 MethodInfoStoreGeneric_ 都没命中）。
+  #   在 get_TypeHandle 入口判 this==null 直接返回 default(RuntimeTypeHandle)，
+  #   成功路径零影响，null 路径原本必抛 NRE 现安全返回 0。
+  #   只改 interop 的 Il2Cppmscorlib.dll（红线内：不碰模组 dll / IPA），幂等。
+  D212_PROJ="$ROOT/../../tools/patch_gettypehandle_nullguard/patch_gettypehandle_nullguard.csproj"
+  if [ -f "$D212_PROJ" ] && [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ]; then
+    echo "   [R212] get_TypeHandle 源头 null guard（音乐桥 NRE 治本，幂等）..."
+    dotnet run --project "$D212_PROJ" -c Release -- \
+        "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" || \
+      { echo "   [R212] ✗ get_TypeHandle null guard 失败/锚点校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R212] ✗ 找不到 $D212_PROJ，拒绝产出" >&2; exit 1
+  fi
+
   # [R169] 0降级真修：根治 Il2CppException.BuildMessage 空指针 SIGSEGV（iOS/mono 跨版本/设备通用）。
   #   真机 R167 抓栈铁证 T0b=SIGSEGV，pc ldr x1,[x1] x1=0，cctor 末行 Il2CppInterop.Runtime.Il2CppException。
   #   BuildMessage 反编译实证：il2cpp_format_exception 拿到真实消息后，还 new Il2CppSystem.Exception +
