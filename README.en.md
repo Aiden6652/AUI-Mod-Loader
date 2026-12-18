@@ -1,6 +1,14 @@
 # AUI Mod Loader
 
-Runs the PC BepInEx mods for Among Us directly on iOS. Still in development — there is no release build.
+> ## Development paused (2026-12)
+>
+> Development is paused. There is no usable build and no release plan. Progress stops at the state described in "What does not work yet" below.
+>
+> Why: on devices like iOS 18.6 / M4, installing a hook means writing to UnityFramework's signed code pages, which the app cannot do itself — it has to go through the debugger to write the bytes (brk). When that helper script stalls it freezes the whole device, and in practice it freezes more often than it gets into the game. Under the constraints we set — no IPA changes, no mod DLL changes, behavior identical to PC multiplayer — there is no way around the debugger. Pushing further just gambles with the device, so we are stopping here.
+>
+> The repo and CI stay as they are during the pause; no new features. The technical details and the dead ends we hit are in the research docs in this repo.
+
+Runs the PC BepInEx mods for Among Us directly on iOS. Development is paused — there is no release build.
 
 Formerly Nebula-iOS-Port. The target mod is Nebula on the Ship (NOS), a BepInEx 6 + HarmonyX mod for Among Us.
 
@@ -26,7 +34,7 @@ Nothing in the game logic is rewritten. Nebula is a BepInEx/Harmony mod, Harmony
 
 - **Embedded Mono**: the dylib carries its own Mono runtime to provide JIT for the mod
 - **IL2CPP bridge**: resolves `libil2cpp` symbols at runtime, reads and writes fields, grabs method pointers to install hooks
-- **Hooks**: Dobby inline hooks written straight into anonymous pages, no debugger memory writing. An early version used GDB brk writes; that path is gone
+- **Hooks**: Dobby inline hooks. Writable JIT pages are patched directly; UnityFramework's signed code pages can only be written through the debugger (brk). That path can freeze the whole device and is the main reason this project is paused
 - **JIT**: relies on attaching a system debugger to the game process. Once attached, the system sets `CS_DEBUGGED` and iOS allows JIT. This is the normal path iOS provides for debugging
 - **APRR / TXM**: as we understand it, this does not bypass system protections — it only opens up the interface Apple reserves for debugging
 
