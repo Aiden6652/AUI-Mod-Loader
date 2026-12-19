@@ -115,8 +115,12 @@ extern "C" void nebula_brk_flush_batch(void) {
   g_nebula_brk_count = 0;
 }
 
-/* 攒够阈值就自动 flush，避免单批过大卡死；阈值 48 批 => 一次 brk 写 48*64B≈3KB。 */
-#define NEBULA_BRK_FLUSH_THRESHOLD 48
+/* [R216] 攒够阈值就自动 flush。R215 真机整机冻结铁证：flush#1 一次塞 48 条，
+   脚本连发 48 个 M 命令、其中混着 dual-map 自造页（gdb stub 写这类页风险更高），
+   任一 M 卡住 -> app 永久停在 brk -> 整机死。阈值 48->8：单次 brk 的 M 命令从
+   48 压到 8，配合 R216 自造页分流（这类页根本不入 brk），把一次陷入的风险敞口
+   再降一个数量级。握手次数回到 ~20-40 次，仍远少于 R212 的 154 次。 */
+#define NEBULA_BRK_FLUSH_THRESHOLD 8
 #endif  /* APPLE && ARM64 — R214 批量队列 */
 
 /* [R146 NEBULA iOS] 根治 SIGBUS：DobbyCodePatch 上游 remap 分支用
@@ -383,6 +387,65 @@ static void nebula_r148_ensure_rrx(addr_t page, addr_t hook_addr) {
 }
 #endif
 
+/* [R216 NEBULA iOS] 自造 RW 页分流 —— R215 整机冻结真修 ------------------------
+   R215 真机铁证：brk flush#1 一次塞 48 条，app 永久停在 brk、整机冻结。这 48 条
+   混了两类目标页：
+     · 0x1496d0xxxx (size=28) —— app 自己造的匿名页（mono JIT 代码页 / trampoline
+       mmap 隔离页 / dual-map RW 别名），max_protection 含 VM_PROT_WRITE；vm_write
+       失败只是因为 make_executable 已把 cur 翻成 R-X，这类页 app 自己就能写。
+     · 0x11xxxxxxx (size=12) —— UnityFramework __TEXT 签名页，max 无 W，只有调试器
+       代写（brk）一条路。
+   把自造页和签名页混进一次 brk 批次里，gdb stub 写自造匿名页风险高、任一 M 卡住
+   就整机死。分流：按 max_protection 是否含 W 判定——含 W 的自造页在 R146ThreadFreeze
+   冻结窗口内临时提权到 RW、memcpy 写、立刻恢复写前权限（R-X），不入 brk 队列；
+   只有 max 无 W 的签名页才走下方 brk 队列。
+   不是 R200 匿名页自写那条死路：R200 是 dealloc 签名页再 map 匿名页、restore_rx
+   加不回 X（iOS 18.4+ TXM 掐死）。这里不动映射关系、不 dealloc、不 re-map，只对
+   本来就 max 含 W 的匿名页做已在 make_executable 反复验证过的 RW<->RX 翻转。
+   0 降级：hook 字节/顺序/目标地址一字节不动，只换写入者（app 自写替调试器代写）。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+static volatile unsigned long g_r216_owned_wrote = 0;
+static bool nebula_r216_owned_write(void *address, uint8_t *buffer, uint32_t buffer_size) {
+  vm_region_submap_info_64 info;
+  mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_vm_address_t a = (mach_vm_address_t)ALIGN_FLOOR((addr_t)address, (addr_t)PAGE_SIZE);
+  mach_vm_size_t sz = 0;
+  natural_t depth = 0;
+  kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &a, &sz, &depth,
+                        (vm_region_recurse_info_t)&info, &cnt);
+  if (kr != KERN_SUCCESS || info.is_submap) return false;
+  /* 签名页 max 无 W —— 交给下方 brk 队列 */
+  if (!(info.max_protection & VM_PROT_WRITE)) return false;
+
+  addr_t page = ALIGN_FLOOR((addr_t)address, (addr_t)PAGE_SIZE);
+  vm_prot_t before = info.protection;
+  bool need_protect = !(before & VM_PROT_WRITE);
+  vm_prot_t want = (vm_prot_t)((info.max_protection & ~VM_PROT_EXECUTE) | VM_PROT_READ | VM_PROT_WRITE);
+  if (need_protect) {
+    /* 只有改页表项（RW<->RX）才需冻结全部线程——避免 R146 那种后台线程在权限
+       切换瞬间取指 SIGBUS。冻结窗口只包 protect+memcpy+restore 这几十微秒，
+       与 R99「整个 PatchAll 挂起」有本质区别。页本已 RW 时纯 memcpy 不冻。 */
+    R146ThreadFreeze freeze;
+    kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page,
+                         (mach_vm_size_t)PAGE_SIZE, false, want);
+    if (kr != KERN_SUCCESS) return false;  /* 提权失败，回退 brk */
+    __builtin_memcpy((void *)address, buffer, buffer_size);
+    /* 恢复写前权限：max 去掉 W 保留 X（R-X），绝不留下 W+X（R211 RWX 1 秒崩） */
+    vm_prot_t restore = (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_EXECUTE);
+    mach_vm_protect(mach_task_self(), (mach_vm_address_t)page,
+                    (mach_vm_size_t)PAGE_SIZE, false, restore);
+  } else {
+    __builtin_memcpy((void *)address, buffer, buffer_size);  /* 已 RW，直接写 */
+  }
+  ClearCache(address, (void *)((addr_t)address + buffer_size));
+  unsigned long n = __atomic_add_fetch(&g_r216_owned_wrote, 1UL, __ATOMIC_RELAXED);
+  if (n <= 10 || (n % 100) == 0)
+    printf("[R216] owned-write @%p size=%u max=0x%x before=0x%x -> no brk (n=%lu)\n",
+           address, buffer_size, info.max_protection, before, n);
+  return true;
+}
+#endif
+
 #if defined(TARGET_ARCH_ARM64)
 #define SYS_mprotect 74
 int mprotect_impl(void *addr, size_t len, int prot) {
@@ -498,6 +561,14 @@ PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) 
       return 0;
     }
     __atomic_add_fetch(&r213_fail, 1UL, __ATOMIC_RELAXED);
+
+    /* [R216] 自造 RW 页先分流：max 含 W 的匿名页 app 自己提权写，不入 brk 队列。
+       只有真正签名页（max 无 W）才需要调试器代写。R215 整机冻结就是这 48 条里
+       混了自造页导致 gdb stub 写卡住——分流后 brk 批次只剩签名页、且阈值降到 8。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+    if (nebula_r216_owned_write(address, buffer, buffer_size))
+      return 0;
+#endif
 
     /* [R214] vm_write 失败（iOS 18.6/26 签名页常态）→ 入批量 brk 队列，
        不再逐个 brk、不再假装成功。攒够阈值发一次 brk 让脚本批量写回。

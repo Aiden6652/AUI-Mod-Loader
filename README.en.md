@@ -1,14 +1,14 @@
 # AUI Mod Loader
 
-> ## Development paused (2026-12)
+> ## Development status (2026-12)
 >
-> Development is paused. There is no usable build and no release plan. Progress stops at the state described in "What does not work yet" below.
+> **The zero-brk build is paused.** Having the app write UnityFramework's signed code pages itself does not work on iOS 18.6 / M4 (154 `vm_write` failures on device). Under our constraints — no IPA changes, no mod DLL changes, behavior identical to PC multiplayer — there is no other route for now. We will pick this branch back up if a way to reach 0 brk shows up.
 >
-> Why: on devices like iOS 18.6 / M4, installing a hook means writing to UnityFramework's signed code pages, which the app cannot do itself — it has to go through the debugger to write the bytes (brk). When that helper script stalls it freezes the whole device, and in practice it freezes more often than it gets into the game. Under the constraints we set — no IPA changes, no mod DLL changes, behavior identical to PC multiplayer — there is no way around the debugger. Pushing further just gambles with the device, so we are stopping here.
+> **The brk build continues.** R214 replaced per-hook brk with batched debugger writes: on device, 4 batches / 163 hooks were all written with no freeze. R215 fixed the `Class_FromIl2CppType` null pointer. This line is still in progress, but there is no release candidate yet.
 >
-> The repo and CI stay as they are during the pause; no new features. The technical details and the dead ends we hit are in the research docs in this repo.
+> The repo and CI stay as they are. The technical details and dead ends are in the research docs in this repo.
 
-Runs the PC BepInEx mods for Among Us directly on iOS. Development is paused — there is no release build.
+Runs the PC BepInEx mods for Among Us directly on iOS. The zero-brk build is paused; the brk build is still in development. No release build.
 
 Formerly Nebula-iOS-Port. The target mod is Nebula on the Ship (NOS), a BepInEx 6 + HarmonyX mod for Among Us.
 
@@ -34,7 +34,7 @@ Nothing in the game logic is rewritten. Nebula is a BepInEx/Harmony mod, Harmony
 
 - **Embedded Mono**: the dylib carries its own Mono runtime to provide JIT for the mod
 - **IL2CPP bridge**: resolves `libil2cpp` symbols at runtime, reads and writes fields, grabs method pointers to install hooks
-- **Hooks**: Dobby inline hooks. Writable JIT pages are patched directly; UnityFramework's signed code pages can only be written through the debugger (brk). That path can freeze the whole device and is the main reason this project is paused
+- **Hooks**: Dobby inline hooks. Writable JIT pages are patched directly; UnityFramework's signed code pages are written through the debugger (brk). The zero-brk build is paused; the brk build (batched writes) continues
 - **JIT**: relies on attaching a system debugger to the game process. Once attached, the system sets `CS_DEBUGGED` and iOS allows JIT. This is the normal path iOS provides for debugging
 - **APRR / TXM**: as we understand it, this does not bypass system protections — it only opens up the interface Apple reserves for debugging
 

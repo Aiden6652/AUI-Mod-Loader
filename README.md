@@ -1,14 +1,14 @@
 # AUI Mod Loader
 
-> ## 暂停开发（2026-12）
+> ## 开发状态（2026-12）
 >
-> 本项目暂停开发，没有可用版本，也没有发布计划。当前进度停在下面"现在还做不到什么"描述的状态。
+> **无 brk 版本暂停开发。** 让应用自己写 UnityFramework 的签名代码页，在 iOS 18.6 / M4 上走不通（真机实测 `vm_write` 154 次全失败）。在不改 IPA、不改模组 DLL、保持 PC 联机一致的约束下，暂时没有别的路。哪天出现能做到 0 brk 的漏洞，再把这个分支捡起来。
 >
-> 原因：在 iOS 18.6 / M4 这类设备上，装 hook 要写 UnityFramework 的签名代码页，应用自己写不了，只能靠调试器代写（brk）。代写脚本一旦卡住会拖死整台设备，实测卡死的概率比成功进游戏的概率还高。在不改 IPA、不改模组 DLL、保持和 PC 联机一致这些前提下，找不到不靠代写的路。再往下走就是在赌设备，不值得，所以停在这里。
+> **brk 版本继续开发。** R214 把逐条 brk 换成批量代写，真机 4 批 163 个 hook 全部写入、全程未卡死；R215 修了 `Class_FromIl2CppType` 空指针。这条线还在推进，但还没有发布候选。
 >
-> 暂停期间仓库和 CI 保持现状，不再加功能。技术细节和走过哪些死路，见仓库里的调研文档。
+> 仓库和 CI 保持现状。技术细节和走过的死路，见仓库里的调研文档。
 
-在 iOS 上直接跑 Among Us 的 PC 端 BepInEx 模组。项目已暂停开发，没有发布版。
+在 iOS 上直接跑 Among Us 的 PC 端 BepInEx 模组。无 brk 版本暂停，brk 版本继续开发，没有发布版。
 
 前身是 Nebula-iOS-Port。对标的模组是星云舰（Nebula on the Ship，NOS），一个用 BepInEx 6 + HarmonyX 写的 Among Us 模组。
 
@@ -34,7 +34,7 @@
 
 - **Mono 嵌入**：dylib 自带 Mono 运行时，给模组提供 JIT
 - **IL2CPP 桥接**：运行时查 `libil2cpp` 的符号，读写字段、取方法指针装 hook
-- **Hook**：Dobby inline hook。可写的 JIT 页直接写，UnityFramework 签名代码页只能靠调试器代写（brk）。这条路会拖死整机，是项目暂停的主因
+- **Hook**：Dobby inline hook。可写的 JIT 页直接写，UnityFramework 签名代码页靠调试器代写（brk）。无 brk 版本暂停，brk 版本（批量代写）继续开发
 - **JIT**：靠系统调试器附加到游戏进程。附加后系统给进程 `CS_DEBUGGED`，iOS 随之允许 JIT。这是系统提供给调试用的正规路径
 - **APRR / TXM**：按目前的理解，这套做法没有绕过系统保护，只是把苹果为调试预留的口子放开来用
 

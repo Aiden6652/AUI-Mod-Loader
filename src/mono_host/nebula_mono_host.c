@@ -4737,6 +4737,13 @@ static void *boot_thread_impl(void *arg) {
        未检测到调试器（无脚本接 brk）时保持 0 —— 绝不发无人接的 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
     {
+        hlog("[host][R216] ===== R216 整机冻结真修：自造RW页分流 + 批量阈值48→8 =====");
+        hlog("[host][R216] R215 铁证：brk flush#1 一次塞48条卡死整机，心跳空54秒；"
+             "48条混了 app 自造匿名页(0x1496d0xxxx, max含W)和 UnityFramework 签名页(0x11xxxxx, max无W)。");
+        hlog("[host][R216] 修法：max含W的自造页在 DobbyCodePatch 里 app 自己提权写(mach_vm_protect RW→memcpy→RX, R146冻结),"
+             "根本不入 brk 队列；只有 max无W 的签名页才走 brk；批量阈值 48→8, 单批 M 命令砍到1/6。");
+        hlog("[host][R216] 验收：出现 [R216] owned-write ... -> no brk 且 queued 不再有 0x1496d0xxxx；"
+             "batch 到8就 flush 且出现 POST: batch done；不再整机冻结；PatchAll 跑满进大厅+音乐。");
         const char *nb = getenv("NEBULA_BRK_BATCH");
         if (nb && *nb == '0') {
             nebula_batch_brk_enabled = 0;
