@@ -4737,6 +4737,14 @@ static void *boot_thread_impl(void *arg) {
        未检测到调试器（无脚本接 brk）时保持 0 —— 绝不发无人接的 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
     {
+        hlog("[host][R217] ===== R217 自写读回校验：没写进去自动发 brk =====");
+        hlog("[host][R217] R216 真机 BUILD=ad0aece：全程0 brk但仍整机冻结；owned-write 只打印 no brk,"
+             "memcpy后从不读回,无法证明字节真落进目标页(dual-map别名/权限翻转可能静默写错页)。");
+        hlog("[host][R217] 修法：owned-write 写完 vm_read 读回逐字节比对 buffer,"
+             "一致打 [R216] VERIFY OK -> no brk；不一致打 [R216] VERIFY FAIL -> return false,"
+             "调用点 fall-through 把该地址发批量 brk 代写。0降级:hook字节/顺序/目标一字节不动。");
+        hlog("[host][R217] 验收：日志出现 [R216] VERIFY OK 证明自写真进;若出现 VERIFY FAIL 则该页转 brk,"
+             "看 queued 是否出现对应地址；据此钉死'写没写进去'。");
         hlog("[host][R216] ===== R216 整机冻结真修：自造RW页分流 + 批量阈值48→8 =====");
         hlog("[host][R216] R215 铁证：brk flush#1 一次塞48条卡死整机，心跳空54秒；"
              "48条混了 app 自造匿名页(0x1496d0xxxx, max含W)和 UnityFramework 签名页(0x11xxxxx, max无W)。");
