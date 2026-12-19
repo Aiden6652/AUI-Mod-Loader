@@ -729,6 +729,25 @@ if command -v dotnet >/dev/null 2>&1; then
     echo "   [R212] ✗ 找不到 $D212_PROJ，拒绝产出" >&2; exit 1
   fi
 
+  # [R215] 0降级真修：根治 Class_FromIl2CppType_Hook.Hook 的 null NRE（音乐桥坏链下一环，幂等）。
+  #   真机 R214(BUILD=0672b1c) 批量 brk 全成功（163 hook 全写入、不卡死），但 PatchAll 仍
+  #   异常终止 seq=83 ok=81（正常>=150）：AsyncOperationHandle<T>..cctor 走到
+  #   Class_FromIl2CppType_Hook.Hook(Il2CppType* type=null) 时 ldfld type->data 解引用 null -> NRE。
+  #   与 R211 get_TypeHandle guard 同一条坏链：R211 让 get_TypeHandle 在 null this 上返回 0，
+  #   下游 il2cpp_class_from_type(0) 把 null 传进本 Hook，Hook 首条 ldfld 直接炸。
+  #   修法：Hook 入口判 type==null 返回 0；Original 调用前判 null 返回 0（保险）。
+  #   成功路径一字不动，null 路径原本必抛 NRE 现安全返回 0（下游 il2cpp 自带 null 分支）。
+  #   只改 interop 的 Il2CppInterop.Runtime.dll（红线内：不碰模组 dll / IPA），幂等。
+  D215_PROJ="$ROOT/../../tools/patch_fromil2cpptype_nullguard/patch_fromil2cpptype_nullguard.csproj"
+  if [ -f "$D215_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+    echo "   [R215] Class_FromIl2CppType_Hook null guard（音乐桥坏链下一环 NRE 治本，幂等）..."
+    dotnet run --project "$D215_PROJ" -c Release -- \
+        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
+      { echo "   [R215] ✗ Class_FromIl2CppType null guard 失败/锚点校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R215] ✗ 找不到 $D215_PROJ，拒绝产出" >&2; exit 1
+  fi
+
   # [R169] 0降级真修：根治 Il2CppException.BuildMessage 空指针 SIGSEGV（iOS/mono 跨版本/设备通用）。
   #   真机 R167 抓栈铁证 T0b=SIGSEGV，pc ldr x1,[x1] x1=0，cctor 末行 Il2CppInterop.Runtime.Il2CppException。
   #   BuildMessage 反编译实证：il2cpp_format_exception 拿到真实消息后，还 new Il2CppSystem.Exception +
