@@ -4737,6 +4737,12 @@ static void *boot_thread_impl(void *arg) {
        未检测到调试器（无脚本接 brk）时保持 0 —— 绝不发无人接的 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
     {
+        hlog("[host][R219] ===== R219 il2cpp_class_value_size(klass=null) detour SIGSEGV 治本 =====");
+        hlog("[host][R219] 真机 R218：自写11条全VERIFY OK/0brk/0fail，但 PatchAll 崩 seq=83："
+             "GenerateNativeToManagedTrampoline -> il2cpp_class_value_size(klass=0) SIGSEGV fault=0x0(x0=0)。"
+             "与R211/R215同链下一环：放行Type cctor污染元数据(r130)，detour拿到null class。");
+        hlog("[host][R219] 修法(0降级·只改interop dll)：il2cpp_class_value_size P/Invoke改名_Raw保留EntryPoint+同名wrapper，"
+             "klass==0时align=0返回0(no-op)，否则原样透传；正常路径一字不动，跨版本/设备/PC语义一致。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

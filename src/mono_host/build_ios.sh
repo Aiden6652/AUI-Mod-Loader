@@ -748,6 +748,27 @@ if command -v dotnet >/dev/null 2>&1; then
     echo "   [R215] ✗ 找不到 $D215_PROJ，拒绝产出" >&2; exit 1
   fi
 
+  # [R219] 0降级真修：根治 il2cpp_class_value_size(klass=null) 的 detour 阶段 SIGSEGV（幂等）。
+  #   真机 R218(BUILD=de3f247/d660e1f)：自写 11 条全 VERIFY OK、0 brk、0 fail（写页完全正常），
+  #   但 PatchAll 仍崩在 seq=83 ok=81：Harmony.PatchAll -> DetourTo -> GenerateNativeToManagedTrampoline
+  #   -> IL2CPP:il2cpp_class_value_size(klass=0) -> SIGSEGV fault 页 0x0（x0=0）。
+  #   与 R211 get_TypeHandle / R215 Class_FromIl2CppType null guard 同一条坏链下一环：放行
+  #   Il2CppSystem.Type cctor 污染元数据(r130 铁证)，detour 阶段拿到的 class 为 null，裸 P/Invoke
+  #   把 null 传进 libil2cpp 解引用 -> 崩。
+  #   签名实证：int il2cpp_class_value_size(IntPtr klass, ref uint align)，P/Invoke，同模块 3 处调用。
+  #   修法：P/Invoke 改名 _Raw 保留 EntryPoint + 同名 wrapper，klass==0 时 align=0 返回 0（no-op），
+  #   否则原样透传。正常路径 klass!=0 一字不动，跨版本/设备/PC 语义一致；只改 interop 的
+  #   Il2CppInterop.Runtime.dll（红线内：不碰模组 dll / IPA），幂等。
+  D219_PROJ="$ROOT/../../tools/patch_class_value_size_nullguard/patch_class_value_size_nullguard.csproj"
+  if [ -f "$D219_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+    echo "   [R219] il2cpp_class_value_size null-klass 守卫（detour 野 class SIGSEGV 治本，幂等）..."
+    dotnet run --project "$D219_PROJ" -c Release -- \
+        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
+      { echo "   [R219] ✗ class_value_size null guard 失败/锚点校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R219] ✗ 找不到 $D219_PROJ，拒绝产出" >&2; exit 1
+  fi
+
   # [R169] 0降级真修：根治 Il2CppException.BuildMessage 空指针 SIGSEGV（iOS/mono 跨版本/设备通用）。
   #   真机 R167 抓栈铁证 T0b=SIGSEGV，pc ldr x1,[x1] x1=0，cctor 末行 Il2CppInterop.Runtime.Il2CppException。
   #   BuildMessage 反编译实证：il2cpp_format_exception 拿到真实消息后，还 new Il2CppSystem.Exception +
