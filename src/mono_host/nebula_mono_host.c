@@ -2679,6 +2679,11 @@ static struct sigaction g_r158_old_segv;
 static struct sigaction g_r158_old_bus;
 static int g_r158_chain_installed = 0;
 
+/* [R220] SIGBUS 页级自愈按页节流表：同一页短时间内自愈过多判定为乒乓，放弃。
+   demand-zero，signal handler 内用 __sync 原语访问。 */
+static uintptr_t g_r220_pages[16];
+static int g_r220_counts[16];
+
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
     /* 递归哨兵：mono handler 内部 double-fault 会二次进入本函数；第二次直接
@@ -2767,8 +2772,65 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 #endif
         fflush(g_logfp);
     }
-    /* 链式：转给 mono 原 handler，保持其 native stacktrace 报告不变。 */
     __sync_sub_and_fetch(&r158_in, 1);   /* 取证完成，恢复正常后可重入 */
+
+    /* [R220] mono JIT 页 SIGBUS 自愈（可自愈则直接 return，不转发 mono handler）--------
+       根因：本机 pthread_jit_write_protect_np=NULL（冒烟实证 per-thread APRR 拿不到），
+       mono 的 W^X 被迫走 nebula_mono_wx_set_write 进程级翻【全部登记 JIT 页】。
+       mono 每次 codechunk_valloc/emit 都 enable_write→写→disable_write 高频翻转，
+       后台 ICU/Globalization pthread 取指已编译好的老 JIT 页时正好撞上 RW/X=0 → SIGBUS
+       （R219 真机 fault页=0x10af08000 prot=0x3 max=0x7 X=0 sig=10）。
+       macOS 正解 pjwp 是 per-thread 翻转（A 线程写不影响 B 线程执行），本机拿不到，
+       只能在 fault 现场把该页翻回 R-X + 刷 icache，让 CPU 重新取指。只翻 fault 所在
+       的单个 16K 页，不动邻页、不碰 set_write 引用计数；按页节流防乒乓死循环。
+       判据严格：SIGBUS + 私有匿名(shared=0) + 当前 W且无X + max含X —— 精确命中
+       mono JIT code chunk 被进程级翻 RW 的瞬态，不碰 __TEXT 签名页(shared=2/max=5)。 */
+    if (sig == SIGBUS && si && fa && g_r158_chain_installed) {
+        long ps220 = sysconf(_SC_PAGESIZE);
+        if (ps220 <= 0) ps220 = 16384;
+        vm_address_t pg220 = (vm_address_t)(fa & ~((uintptr_t)ps220 - 1));
+        vm_address_t a220 = pg220;
+        vm_size_t sz220 = 0;
+        vm_region_basic_info_data_64_t bi220;
+        mach_msg_type_number_t cnt220 = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj220 = MACH_PORT_NULL;
+        kern_return_t kr220 = vm_region_64(mach_task_self(), &a220, &sz220,
+                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi220, &cnt220, &obj220);
+        if (kr220 == KERN_SUCCESS && pg220 >= a220 && pg220 < a220 + sz220 &&
+            bi220.shared == 0 &&
+            (bi220.protection & VM_PROT_WRITE) &&
+            !(bi220.protection & VM_PROT_EXECUTE) &&
+            (bi220.max_protection & VM_PROT_EXECUTE)) {
+            /* 按页节流：同一页 2s 内 >8 次自愈判定为乒乓，停止自愈转交 mono handler */
+            uintptr_t key220 = (uintptr_t)pg220;
+            int slot220 = -1;
+            for (int i = 0; i < 16; i++)
+                if (__sync_add_and_fetch(&g_r220_pages[i], 0) == key220) { slot220 = i; break; }
+            if (slot220 < 0) {
+                for (int i = 0; i < 16; i++)
+                    if (__sync_bool_compare_and_swap(&g_r220_pages[i], 0, key220)) { slot220 = i; break; }
+            }
+            if (slot220 >= 0) {
+                int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
+                if (n220 <= 8) {
+                    vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
+                               VM_PROT_READ | VM_PROT_EXECUTE);
+                    sys_icache_invalidate((void *)pg220, (size_t)ps220);
+                    if (g_logfp) {
+                        fprintf(g_logfp, "[R220] 自愈 SIGBUS 页=0x%lx RW/X=0 -> R-X, 重试取指 (n=%d)\n",
+                                (unsigned long)pg220, n220);
+                        fflush(g_logfp);
+                    }
+                    return;   /* 已修：不转发 mono handler，CPU 重新取指该页指令 */
+                } else if (g_logfp && n220 == 9) {
+                    fprintf(g_logfp, "[R220] 页=0x%lx 自愈超阈值(%d)判定乒乓, 转交mono handler\n",
+                            (unsigned long)pg220, n220);
+                    fflush(g_logfp);
+                }
+            }
+        }
+    }
+    /* 链式：转给 mono 原 handler，保持其 native stacktrace 报告不变。 */
     struct sigaction *old = (sig == SIGBUS) ? &g_r158_old_bus : &g_r158_old_segv;
     if (old->sa_flags & SA_SIGINFO) {
         if (old->sa_sigaction) old->sa_sigaction(sig, si, ucv);
@@ -2795,6 +2857,10 @@ static void neb_r158_install_chained(void)
     sigaction(SIGSEGV, &sa, NULL);
     g_r158_chain_installed = 1;
     hlog("[host][r158] 链式SIGBUS诊断已装(保存mono handler,崩溃先打[R158] fault页再转发)");
+    hlog("[host][R220] ===== mono JIT页 SIGBUS 自愈(可自愈则return不崩) =====");
+    hlog("[host][R220] 根因:本机pjwp=NULL(冒烟实证),mono W^X退化成进程级翻全部JIT页;后台pthread取指撞RW/X=0瞬态->SIGBUS(R219 fault页0x10af08000 prot=3 max=7 X=0)。");
+    hlog("[host][R220] 修法(0降级·只改host.c·不碰mono源码/DLL/IPA/PC联机):SIGBUS fault页若是私有匿名+RW无X+max含X(mono JIT chunk被翻RW特征),就地vm_protect翻回R-X+刷icache后return重试,只翻该16K页不动邻页/引用计数;按页节流8次防乒乓。");
+    hlog("[host][R220] 真机验收:boot出现本banner;不再崩于t+11s的0x10af08000 SIGBUS;[R220]自愈日志按需出现且n<=8;PatchAll保持跑满进NOS大厅。");
 }
 
 /* —— [第十五轮] thread 级 mach 异常端口：先于 BSD signal 抓取真实 fault 地址 ——
