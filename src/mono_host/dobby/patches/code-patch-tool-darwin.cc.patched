@@ -9,6 +9,8 @@
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <stdlib.h>
+#include <sys/sysctl.h>
 #include <mach/vm_statistics.h>
 #endif
 
@@ -404,8 +406,37 @@ static void nebula_r148_ensure_rrx(addr_t page, addr_t hook_addr) {
    本来就 max 含 W 的匿名页做已在 make_executable 反复验证过的 RW<->RX 翻转。
    0 降级：hook 字节/顺序/目标地址一字节不动，只换写入者（app 自写替调试器代写）。 */
 #if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+/* [R218] iOS 版本感知（读一次缓存）：kern.os.product.version "18.6.2" -> 18。
+   策略与版本无关——统一「自写优先 + 读回校验 + 失败回退 brk」，判定永远以读回
+   校验为准，绝不按版本号硬分叉（18.x 已实机验证自写；26+ 无设备实测，同样先
+   试自写，写不进去自然回退 brk）。版本号只用于日志标注 + 26+ 兜底提示。 */
+static int g_r218_ios_major = -1;
+static int nebula_r218_ios_major(void) {
+  if (g_r218_ios_major >= 0) return g_r218_ios_major;
+  int major = 0;
+  char ver[32] = {0};
+  size_t len = sizeof(ver);
+  if (sysctlbyname("kern.os.product.version", ver, &len, NULL, 0) == 0 && len > 0)
+    major = atoi(ver);                /* "18.6.2" -> 18 */
+  g_r218_ios_major = major;           /* 0 = 读不到，仍按自写优先 */
+  return major;
+}
+
+/* [R218] 26+ 无设备实测时的手动兜底：NEBULA_FORCE_BRK=1 强制跳过自写、全部走 brk。
+   默认关闭——能自写就自写；只在自写于某版本出问题、又来不及重编时用环境变量兜底。 */
+static bool nebula_r218_force_brk(void) {
+  static int cached = -1;
+  if (cached < 0) {
+    const char *e = getenv("NEBULA_FORCE_BRK");
+    cached = (e && *e == '1') ? 1 : 0;
+  }
+  return cached != 0;
+}
+
 static volatile unsigned long g_r216_owned_wrote = 0;
 static bool nebula_r216_owned_write(void *address, uint8_t *buffer, uint32_t buffer_size) {
+  /* [R218] 强制 brk 兜底：跳过自写，直接 return false -> 调用点 fall-through 到 brk 队列 */
+  if (nebula_r218_force_brk()) return false;
   vm_region_submap_info_64 info;
   mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
   mach_vm_address_t a = (mach_vm_address_t)ALIGN_FLOOR((addr_t)address, (addr_t)PAGE_SIZE);
@@ -460,14 +491,14 @@ static bool nebula_r216_owned_write(void *address, uint8_t *buffer, uint32_t buf
   if (!r216_same) {
     /* 自写没写进去 -> return false -> 调用点把本地址发 brk 代写 */
     if (n <= 10 || (n % 100) == 0)
-      printf("[R216] VERIFY FAIL @%p size=%u max=0x%x kr=%d -> fallback brk (n=%lu)\n",
-             address, buffer_size, info.max_protection, rkr, n);
+      printf("[R216] VERIFY FAIL @%p size=%u max=0x%x kr=%d ios=%d -> fallback brk (n=%lu)\n",
+             address, buffer_size, info.max_protection, rkr, nebula_r218_ios_major(), n);
     return false;
   }
   ClearCache(address, (void *)((addr_t)address + buffer_size));
   if (n <= 10 || (n % 100) == 0)
-    printf("[R216] VERIFY OK @%p size=%u max=0x%x before=0x%x -> no brk (n=%lu)\n",
-           address, buffer_size, info.max_protection, before, n);
+    printf("[R216] VERIFY OK @%p size=%u max=0x%x before=0x%x ios=%d -> no brk (n=%lu)\n",
+           address, buffer_size, info.max_protection, before, nebula_r218_ios_major(), n);
   return true;
 }
 #endif

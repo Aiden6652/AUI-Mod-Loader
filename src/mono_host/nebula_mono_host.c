@@ -4737,6 +4737,20 @@ static void *boot_thread_impl(void *arg) {
        未检测到调试器（无脚本接 brk）时保持 0 —— 绝不发无人接的 brk。 */
 #if TARGET_OS_IPHONE && defined(__APPLE__)
     {
+        {
+            char ios_ver[32] = {0};
+            size_t ios_len = sizeof(ios_ver);
+            int ios_major = 0;
+            if (sysctlbyname("kern.os.product.version", ios_ver, &ios_len, NULL, 0) == 0 && ios_len > 0)
+                ios_major = atoi(ios_ver);
+            hlog("[host][R218] ===== R218 iOS版本感知：能自写自写、写不了brk（与版本无关，读回校验为准）=====");
+            hlog("[host][R218] 当前 iOS kern.os.product.version=%s (major=%d)；"
+                 "策略统一：先自写+vm_read读回校验，写进去就用(18.x实测稳)，写不进去自动回退批量brk"
+                 "(26+无设备同样先试自写、写不了才brk)。不按版本号硬分叉。", ios_ver, ios_major);
+            const char *fb = getenv("NEBULA_FORCE_BRK");
+            if (fb && *fb == '1')
+                hlog("[host][R218] NEBULA_FORCE_BRK=1：强制跳过自写、全部走 brk（26+兜底，无需重编）");
+        }
         hlog("[host][R217] ===== R217 自写读回校验：没写进去自动发 brk =====");
         hlog("[host][R217] R216 真机 BUILD=ad0aece：全程0 brk但仍整机冻结；owned-write 只打印 no brk,"
              "memcpy后从不读回,无法证明字节真落进目标页(dual-map别名/权限翻转可能静默写错页)。");
