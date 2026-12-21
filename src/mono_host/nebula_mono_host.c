@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>      /* [R222] nanosleep（signal handler 内 spin，async-signal-safe） */
 #include <unistd.h>
 #include <limits.h>
 #include <dlfcn.h>
@@ -2684,6 +2685,10 @@ static int g_r158_chain_installed = 0;
 static uintptr_t g_r220_pages[16];
 static int g_r220_counts[16];
 
+/* [R222] mono 侧活跃写窗口登记（实现在 mono-mmap.c wx_block，同 dylib 链接）：
+   写 fault 兜底时把漏登记页补进活跃集合，disable_write 时统一翻回 R-X。 */
+extern void nebula_mono_wx_set_active (void *ptr, unsigned int size);
+
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
     /* 递归哨兵：mono handler 内部 double-fault 会二次进入本函数；第二次直接
@@ -2785,7 +2790,19 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        的单个 16K 页，不动邻页、不碰 set_write 引用计数；按页节流防乒乓死循环。
        判据严格：SIGBUS + 私有匿名(shared=0) + 当前 W且无X + max含X —— 精确命中
        mono JIT code chunk 被进程级翻 RW 的瞬态，不碰 __TEXT 签名页(shared=2/max=5)。 */
-    if (sig == SIGBUS && si && fa && g_r158_chain_installed) {
+    /* [R222] mono JIT 页 fault 自愈（取指 spin + 写 fault 受控放行）--------
+       页特征稳定判据（R221 定案）：私有匿名(shared=0) + max含X + max含W(max=0x7)。
+       配套 mono 侧 R222「活跃窗口翻转」（build_mono_ios.sh, CACHE_VERSION 43）：
+       enable_write 只翻当前活跃写窗口页，其余 JIT 页全程 R-X —— 后台线程取指
+       窗口外页永不 fault。剩下两类 fault 在此自愈：
+       1) 取指 fault（fault 地址与 pc 同页）：活跃窗口页正被翻 RW 写入，本线程
+          spin 等窗口关闭——绝不翻页，翻回 R-X 会 SIGSEGV 打断编译线程写入，三方乒乓。
+          nanosleep 100us/次，同页上限 512 次(≈51ms)，超限真崩转 mono。
+       2) SIGSEGV 数据写 fault（ESR Data Abort WnR=1）且页当前 R-X：mono 某写入
+          路径漏在活跃集合外（R222 兜底）——set_active 登记 + mprotect RW + return
+          让写继续；同页 16 次上限，超限视为野指针写，转发 mono 正常崩。
+       3) 其它（数据读/野指针取指）直接转发 mono handler。 */
+    if ((sig == SIGBUS || sig == SIGSEGV) && si && fa && g_r158_chain_installed) {
         long ps220 = sysconf(_SC_PAGESIZE);
         if (ps220 <= 0) ps220 = 16384;
         vm_address_t pg220 = (vm_address_t)(fa & ~((uintptr_t)ps220 - 1));
@@ -2796,21 +2813,19 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         mach_port_t obj220 = MACH_PORT_NULL;
         kern_return_t kr220 = vm_region_64(mach_task_self(), &a220, &sz220,
                              VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi220, &cnt220, &obj220);
-        /* [R221] 修正 R220 判据失效：R220 要求"取证瞬间 prot=W且无X"(RW/X=0)，
-           但本 handler 取证本身有大量耗时(vm_region_64 + 寄存器 fprintf + vm_read PC_CTX
-           + LR页 vm_region)，等读到 bi220 时编译线程早已 disable_write 把页翻回 R-X。
-           R221 真机铁证：fault页=0x165b30000 prot=0x5(R-X) X=1 max=0x7 sig=10，pc=0x165b32758
-           在该页内、movz/movk x16;br x16 跳板取指 SIGBUS —— 页已被翻回可执行，R220 判据
-           (W && !X) 0 次命中，直接转发 mono 崩溃。
-           修法：判据改用【不随取证滞后的稳定特征】——私有匿名(shared=0) + max含X + max含W
-           (max=0x7 是 mono JIT chunk 铁证；UnityFramework 签名页 max=0x5 无W，天然排除)。
-           命中即强制 vm_protect(R-X)+刷icache 后 return 重试；当前 prot 无论是 RW/X=0
-           (翻转中) 还是 R-X/X=1(已翻回，取证滞后) 都一律翻回 R-X。节流8次防乒乓。 */
         if (kr220 == KERN_SUCCESS && pg220 >= a220 && pg220 < a220 + sz220 &&
             bi220.shared == 0 &&
             (bi220.max_protection & VM_PROT_EXECUTE) &&
             (bi220.max_protection & VM_PROT_WRITE)) {
-            /* 按页节流：同一页 2s 内 >8 次自愈判定为乒乓，停止自愈转交 mono handler */
+            /* 真实 pc（ucontext，同 R210）；fault 地址与 pc 同页 = 取指 fault 铁证 */
+            uintptr_t pc220 = 0;
+#ifdef __arm64__
+            if (ucv)
+                pc220 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
+#endif
+            int instr_fault = pc220 != 0 &&
+                    (pc220 & ~((uintptr_t)ps220 - 1)) == (uintptr_t)pg220;
+            /* 按页节流表（复用 g_r220_pages/counts，16 槽） */
             uintptr_t key220 = (uintptr_t)pg220;
             int slot220 = -1;
             for (int i = 0; i < 16; i++)
@@ -2819,26 +2834,54 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 for (int i = 0; i < 16; i++)
                     if (__sync_bool_compare_and_swap(&g_r220_pages[i], 0, key220)) { slot220 = i; break; }
             }
-            if (slot220 >= 0) {
+            if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                if (n220 <= 8) {
-                    vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
-                               VM_PROT_READ | VM_PROT_EXECUTE);
-                    sys_icache_invalidate((void *)pg220, (size_t)ps220);
-                    if (g_logfp) {
-                        fprintf(g_logfp, "[R221] 自愈取指SIGBUS 页=0x%lx 取证时prot=0x%x(R=%d W=%d X=%d) max=0x%x -> 强制R-X+刷icache重试 (n=%d)\n",
-                                (unsigned long)pg220, bi220.protection,
-                                !!(bi220.protection & VM_PROT_READ),
-                                !!(bi220.protection & VM_PROT_WRITE),
-                                !!(bi220.protection & VM_PROT_EXECUTE),
-                                bi220.max_protection, n220);
+                if (n220 <= 512) {
+                    if (g_logfp && (n220 == 1 || n220 % 128 == 0)) {
+                        fprintf(g_logfp, "[R222] 取指fault spin 页=0x%lx pc=0x%lx prot=0x%x max=0x%x -> 等活跃窗口关闭重试 (n=%d/512)\n",
+                                (unsigned long)pg220, (unsigned long)pc220,
+                                bi220.protection, bi220.max_protection, n220);
                         fflush(g_logfp);
                     }
-                    return;   /* 已修：不转发 mono handler，CPU 重新取指该页指令 */
-                } else if (g_logfp && n220 == 9) {
-                    fprintf(g_logfp, "[R220] 页=0x%lx 自愈超阈值(%d)判定乒乓, 转交mono handler\n",
+                    struct timespec ts220 = {0, 100000};   /* 100us，async-signal-safe */
+                    nanosleep(&ts220, NULL);
+                    return;   /* CPU 重试取指；窗口关闭后成功 */
+                }
+                if (g_logfp) {
+                    fprintf(g_logfp, "[R222] 页=0x%lx 取指spin超限(%d)≈51ms, 疑似窗口未关闭, 转交mono\n",
                             (unsigned long)pg220, n220);
                     fflush(g_logfp);
+                }
+            } else if (slot220 >= 0 && sig == SIGSEGV) {
+                /* 数据 fault：ESR 判定是否写 */
+                unsigned esr220 = 0;
+#ifdef __arm64__
+                if (ucv)
+                    esr220 = ((ucontext_t *)ucv)->uc_mcontext->__es.__esr;
+#endif
+                unsigned ec220 = esr220 >> 26;
+                int is_write = (ec220 == 0x24 || ec220 == 0x25) && (esr220 & 0x40);
+                if (is_write && !(bi220.protection & VM_PROT_WRITE) &&
+                    (bi220.protection & VM_PROT_EXECUTE)) {
+                    int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
+                    if (n220 <= 16) {
+                        /* [R222] 兜底：漏登记的写路径 —— 登记进活跃集合(disable_write 会翻回)
+                           + 翻 RW + return 让写继续。 */
+                        nebula_mono_wx_set_active((void *)pg220, (unsigned)ps220);
+                        vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
+                                   VM_PROT_READ | VM_PROT_WRITE);
+                        if (g_logfp) {
+                            fprintf(g_logfp, "[R222] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> set_active+RW重写 (n=%d/16)\n",
+                                    (unsigned long)pg220, esr220, bi220.protection, n220);
+                            fflush(g_logfp);
+                        }
+                        return;
+                    }
+                    if (g_logfp) {
+                        fprintf(g_logfp, "[R222] 页=0x%lx 写fault超限(%d/16)疑似野指针写, 转交mono\n",
+                                (unsigned long)pg220, n220);
+                        fflush(g_logfp);
+                    }
                 }
             }
         }
@@ -2878,6 +2921,10 @@ static void neb_r158_install_chained(void)
     hlog("[host][R221] 真机铁证: fault页=0x165b30000 prot=0x5(R-X) max=0x7 X=1 sig=10, pc=0x165b32758在该页内(movz/movk x16;br x16跳板取指),R220判据0命中直接转发mono崩。");
     hlog("[host][R221] 修法(0降级·只改host.c):判据改用稳定特征 shared=0+max含X+max含W(max=0x7=mono JIT chunk,签名页max=0x5无W天然排除),不再依赖随取证滞后的当前prot;命中一律强制R-X+刷icache+return重试,节流8次。");
     hlog("[host][R221] 真机验收:boot出现本banner;不再崩于t+10s的0x165b30000 SIGBUS;[R221]自愈日志出现且n<=8;PatchAll跑满进NOS大厅。");
+    hlog("[host][R222] ===== 根治:全局翻页->活跃窗口翻转(mono侧CACHE 43) + 取指spin/写fault受控放行 =====");
+    hlog("[host][R222] R221真机判据失效根因=取证滞后页已翻回R-X;全局翻页让全部JIT页瞬态X=0,后台线程撞上必崩(R219 fault页0x10af08000/R221 0x165b30000)。");
+    hlog("[host][R222] 修法:①reserve_align/freelist memset记录活跃写窗口,enable_write只翻窗口页,其余JIT页全程R-X零竞态;窗口空/溢出回退全局翻(=R221行为);②SIGBUS/SIGSEGV取指fault(fa==pc页)spin等窗口关闭(nanosleep 100us x512)绝不翻页;③SIGSEGV数据写fault(ESR WnR=1)页RX->set_active+翻RW+return(n<=16)兜住漏登记写路径;常驻RWX已被R211铁律证伪不可用。");
+    hlog("[host][R222] 真机验收:boot出现本banner;mono_mem.log大量flip-range且无'全局回退';无取指fault或spin n很小;PatchAll跑满seq≈160进NOS大厅+音乐;R221崩点0x165b30000不再出现。");
 }
 
 /* —— [第十五轮] thread 级 mach 异常端口：先于 BSD signal 抓取真实 fault 地址 ——

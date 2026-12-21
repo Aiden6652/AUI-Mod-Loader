@@ -46,7 +46,9 @@ MANIFEST="${MANIFEST:-$HOME/mono_ios_manifest.txt}"
 #   缓存跳过编译，白改。今后任何 mono 源码补丁都必须 bump 本号！
 # [R94] 新增 loader.c 补丁（mono_method_get_marshal_info 的 g_assert(tp) 改 NULL 安全跳过），
 #   必须 bump 本号强制重编，否则旧 mono 静态库仍带 g_assert 崩。
-CACHE_VERSION="${CACHE_VERSION:-42}"
+# [R222] 活跃窗口翻转：wx_block 加 set_active/flip_range，codeman reserve_align×2 +
+# freelist memset 注入 set_active。不 bump 会复用旧静态库白改。42 -> 43。
+CACHE_VERSION="${CACHE_VERSION:-43}"
 # iOS JIT 总开关：1=放出 ARM64 JIT（pro 模式需要；standard 仍走 aot_only 不受影响）；
 # 设 0 回到标准 DISABLE_JIT 构建（standard 安全，不编 JIT）。CI 默认 1。
 MONO_IOS_JIT="${MONO_IOS_JIT:-1}"
@@ -288,9 +290,46 @@ if os.path.exists(cm):
         n2 = n2[:_end] + decl + n2[_end:]
     else:
         n2 = decl + n2
-    if n2 != s2:
-        open(cm, 'w', encoding='utf-8').write(n2)
-        print("    mono-codeman.c: iOS dlsym 探测翻转已注入 (enable/disable 各一处)")
+    # [R222] reserve_align 是所有代码分配唯一入口（reserve 转发它）。返回前记录
+    # 活跃写窗口 -> enable_write 只翻该窗口页。两处 return ptr（current 分支 + 新 chunk 分支）。
+    decl2 = ('\n'
+             '#if defined(__APPLE__)\n'
+             '/* [R222] 活跃写窗口：见 mono-mmap.c nebula_mono_wx_set_active 实现 */\n'
+             'extern void nebula_mono_wx_set_active (void *ptr, unsigned int size);\n'
+             '#endif\n')
+    _incs2 = list(_re.finditer(r'(?m)^#\s*include\b.*$', n2))
+    if _incs2:
+        _end2 = _incs2[-1].end()
+        n2 = n2[:_end2] + decl2 + n2[_end2:]
+    else:
+        n2 = decl2 + n2
+    # 两处 return ptr（代码完全一致）都在 reserve_align 内；set_active 后返回。
+    pat_ret = ('\tptr = (void*)((((uintptr_t)chunk->data + align_mask) & ~(uintptr_t)align_mask) + chunk->pos);\n'
+               '\tchunk->pos = GPTRDIFF_TO_INT (((char*)ptr - chunk->data) + size);\n'
+               '\treturn ptr;')
+    rep_ret = ('\tptr = (void*)((((uintptr_t)chunk->data + align_mask) & ~(uintptr_t)align_mask) + chunk->pos);\n'
+               '\tchunk->pos = GPTRDIFF_TO_INT (((char*)ptr - chunk->data) + size);\n'
+               '#if defined(__APPLE__)\n'
+               '\tnebula_mono_wx_set_active (ptr, size);   /* [R222] 记录活跃写窗口 */\n'
+               '#endif\n'
+               '\treturn ptr;')
+    n_ret = n2.count(pat_ret)
+    n3 = n2.replace(pat_ret, rep_ret)
+    # freelist 命中：memset 前 set_active（该窗口来自已释放 chunk，处于 RX，需翻 RW 才能 memset）
+    pat_mem = ('\t\tmono_codeman_enable_write ();\n'
+               '\t\tmemset (ptr, 0, size);')
+    rep_mem = ('#if defined(__APPLE__)\n'
+               '\t\tnebula_mono_wx_set_active (ptr, size);   /* [R222] freelist memset 窗口 */\n'
+               '#endif\n'
+               '\t\tmono_codeman_enable_write ();\n'
+               '\t\tmemset (ptr, 0, size);')
+    n_mem = n2.count(pat_mem)
+    n3 = n3.replace(pat_mem, rep_mem)
+    if n3 != n2:
+        open(cm, 'w', encoding='utf-8').write(n3)
+        print("    mono-codeman.c: 翻转注入(enable/disable) + [R222] set_active(ret=%d,memset=%d) 注入" % (n_ret, n_mem))
+        if n_ret != 2 or n_mem != 1:
+            print("    !! [R222] set_active 命中数异常: ret=%d (期望2) memset=%d (期望1)" % (n_ret, n_mem), file=sys.stderr)
     else:
         print("    !! mono-codeman.c 未匹配到翻转函数（mono 版本可能已改结构）", file=sys.stderr)
 else:
@@ -363,6 +402,7 @@ if mm:
         '   同级可取）。*/\n'
         '#include <stdio.h>\n'
         '#include <stdlib.h>\n'
+        '#include <string.h>\n'
         '#include <time.h>\n'
         '#include <stdarg.h>\n'
         '#include <errno.h>\n'
@@ -478,9 +518,70 @@ if mm:
         '\tpthread_mutex_unlock (&neb_wx_mutex);\n'
         '}\n'
         '\n'
+        '/* [R222] 活跃写窗口集合：mono 写代码前由 reserve_align / codechunk_valloc (freelist)\n'
+        '   调本函数记录「当前正在写的窗口」。enable_write 只翻这些窗口覆盖的页，\n'
+        '   其余全部登记 JIT 页保持 R-X —— 后台线程取指永不撞 RW/X=0，根治全局翻页竞态\n'
+        '   （R219/R220/R221 fault 页 = 全局翻页瞬态）。窗口为空或溢出时回退全局翻\n'
+        '   （= 旧行为，绝不比 R221 差）。常驻 RWX 已被 R211 铁律证伪（1 秒崩），不可用。 */\n'
+        '#define NEB_WX_ACT_MAX 16\n'
+        'static void *neb_wx_act_addr [NEB_WX_ACT_MAX];\n'
+        'static size_t neb_wx_act_len [NEB_WX_ACT_MAX];\n'
+        'static int neb_wx_act_n = 0;\n'
+        'static int neb_wx_act_overflow = 0;   /* 本轮 enable 窗口内 set_active 超过 16 槽 */\n'
+        '#define NEB_WX_RWED_MAX 16\n'
+        'static void *neb_wx_rwed_addr [NEB_WX_RWED_MAX];\n'
+        'static size_t neb_wx_rwed_len [NEB_WX_RWED_MAX];\n'
+        'static int neb_wx_rwed_n = 0;\n'
+        '\n'
+        'void\n'
+        'nebula_mono_wx_set_active (void *ptr, unsigned int size)\n'
+        '{\n'
+        '\tif (!ptr || !size) return;\n'
+        '\tpthread_mutex_lock (&neb_wx_mutex);\n'
+        '\tuintptr_t a = (uintptr_t)ptr, e = a + size;\n'
+        '\tfor (int i = 0; i < neb_wx_act_n; i++) {\n'
+        '\t\tuintptr_t s = (uintptr_t)neb_wx_act_addr [i], w = s + neb_wx_act_len [i];\n'
+        '\t\tif (a >= s && e <= w) { pthread_mutex_unlock (&neb_wx_mutex); return; }  /* 已包含 */\n'
+        '\t}\n'
+        '\tif (neb_wx_act_n >= NEB_WX_ACT_MAX) {\n'
+        '\t\t/* 不丢窗口：置溢出标志，本轮 enable_write 回退全局翻（丢窗口=写 RX 崩） */\n'
+        '\t\tneb_wx_act_overflow = 1;\n'
+        '\t\tpthread_mutex_unlock (&neb_wx_mutex);\n'
+        '\t\treturn;\n'
+        '\t}\n'
+        '\tneb_wx_act_addr [neb_wx_act_n] = ptr;\n'
+        '\tneb_wx_act_len [neb_wx_act_n] = size;\n'
+        '\tneb_wx_act_n++;\n'
+        '\tpthread_mutex_unlock (&neb_wx_mutex);\n'
+        '}\n'
+        '\n'
+        '/* [R222] 把窗口所在页区间翻 RW(1)/R-X(0)；区间必须整体落在登记 JIT region 内\n'
+        '   （防误翻数据页）。翻回时刷 icache。 */\n'
+        'static int\n'
+        'neb_wx_flip_range (void *waddr, size_t wlen, int rw)\n'
+        '{\n'
+        '\tif (!waddr || !wlen) return -1;\n'
+        '\tlong ps = sysconf (_SC_PAGESIZE);\n'
+        '\tif (ps <= 0) ps = 16384;\n'
+        '\tuintptr_t s = (uintptr_t)waddr & ~((uintptr_t)ps - 1);\n'
+        '\tuintptr_t e = (((uintptr_t)waddr + wlen) + ps - 1) & ~((uintptr_t)ps - 1);\n'
+        '\tint ok = 0;\n'
+        '\tfor (int i = 0; i < neb_wx_nregions && !ok; i++) {\n'
+        '\t\tif (!neb_wx_regions [i].active) continue;\n'
+        '\t\tuintptr_t rs = (uintptr_t)neb_wx_regions [i].addr, re = rs + neb_wx_regions [i].len;\n'
+        '\t\tif (s >= rs && e <= re) ok = 1;\n'
+        '\t}\n'
+        '\tif (!ok) return -1;\n'
+        '\tint mr = mprotect ((void *)s, e - s, rw ? (PROT_READ | PROT_WRITE) : (PROT_READ | PROT_EXEC));\n'
+        '\tneb_wx_log ("flip-range %p+%zu -> prot=%d ret=%d errno=%d", (void *)s, (size_t)(e - s), rw ? 3 : 5, mr, mr ? errno : 0);\n'
+        '\tif (!rw && mr == 0)\n'
+        '\t\tsys_icache_invalidate ((void *)s, e - s);\n'
+        '\treturn mr;\n'
+        '}\n'
+        '\n'
         '/* [Nebula iOS] W^X 翻转（由 mono-codeman.c 的 enable/disable_write 调用）：\n'
-        '   writable=1 → 全部登记区翻 RW（mono 写代码）；\n'
-        '   writable=0 → 全部登记区翻 R-X + 刷 icache（mono 执行代码）。 */\n'
+        '   writable=1 → [R222] 只翻活跃窗口页为 RW（mono 写代码）；窗口空/溢出回退全局翻；\n'
+        '   writable=0 → 翻回 R-X + 刷 icache（rwed ∪ act 集合；回退模式全局翻回）。 */\n'
         'void\n'
         'nebula_mono_wx_set_write (int writable)\n'
         '{\n'
@@ -492,33 +593,61 @@ if mm:
         '\t   R-X(+icache)。runtime_init 单线程阶段安全（mprotect/APRR 翻转本就进程级）。 */\n'
         '\tneb_wx_init ();\n'
         '\tpthread_mutex_lock (&neb_wx_mutex);\n'
-        '\tneb_wx_log ("set_write(%d) enter, n=%d wc=%d dbg=%d toggle=%s", writable, neb_wx_nregions, neb_wx_wc, neb_wx_debugger, neb_jit_toggle ? "y" : "n");\n'
+        '\tneb_wx_log ("set_write(%d) enter, n=%d wc=%d act=%d ovf=%d dbg=%d toggle=%s", writable, neb_wx_nregions, neb_wx_wc, neb_wx_act_n, neb_wx_act_overflow, neb_wx_debugger, neb_jit_toggle ? "y" : "n");\n'
         '\t/* [真机 2026-10-26 定案] 废除 no-flip 分支：执行 rw- 页 = codesigning monitor\n'
         '\t   秒杀（16 轮 set_write 只是写代码没真执行，真正执行即崩）。host 冒烟已实证\n'
         '\t   路线 F（mprotect R-X + icache 后执行 OK，循环折磨 OK），故不再区分调试态，\n'
-        '\t   全线每页 mprotect 翻转。 */\n'
+        '\t   全线 mprotect 翻转（R222 起窗口化）。 */\n'
         '\tif (writable) {\n'
         '\t\tneb_wx_wc++;\n'
         '\t\tif (neb_wx_wc == 1) {\n'
-        '\t\t\tfor (int i = 0; i < neb_wx_nregions; i++) {\n'
-        '\t\t\t\tif (!neb_wx_regions [i].active) continue;\n'
-        '\t\t\t\tint mr = mprotect (neb_wx_regions [i].addr, neb_wx_regions [i].len, PROT_READ | PROT_WRITE);\n'
-        '\t\t\t\tneb_wx_log ("  mprotect %p len=%zu prot=3 ret=%d errno=%d", neb_wx_regions [i].addr, neb_wx_regions [i].len, mr, mr ? errno : 0);\n'
+        '\t\t\tneb_wx_rwed_n = 0;\n'
+        '\t\t\tneb_wx_act_overflow = 0;\n'
+        '\t\t\tif (neb_wx_act_n > 0) {\n'
+        '\t\t\t\t/* [R222] 只翻活跃窗口页，其余登记页保持 R-X */\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_act_n && neb_wx_rwed_n < NEB_WX_RWED_MAX; i++) {\n'
+        '\t\t\t\t\tif (neb_wx_flip_range (neb_wx_act_addr [i], neb_wx_act_len [i], 1) == 0) {\n'
+        '\t\t\t\t\t\tneb_wx_rwed_addr [neb_wx_rwed_n] = neb_wx_act_addr [i];\n'
+        '\t\t\t\t\t\tneb_wx_rwed_len [neb_wx_rwed_n] = neb_wx_act_len [i];\n'
+        '\t\t\t\t\t\tneb_wx_rwed_n++;\n'
+        '\t\t\t\t\t}\n'
+        '\t\t\t\t}\n'
+        '\t\t\t}\n'
+        '\t\t\tif (neb_wx_rwed_n == 0) {\n'
+        '\t\t\t\t/* 窗口空/溢出/校验失败 -> 回退全局翻（= R221 行为，安全兜底） */\n'
+        '\t\t\t\tneb_wx_log ("  [R222] act窗口不可用(act=%d ovf=%d) -> 全局回退翻 RW", neb_wx_act_n, neb_wx_act_overflow);\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_nregions; i++) {\n'
+        '\t\t\t\t\tif (!neb_wx_regions [i].active) continue;\n'
+        '\t\t\t\t\tint mr = mprotect (neb_wx_regions [i].addr, neb_wx_regions [i].len, PROT_READ | PROT_WRITE);\n'
+        '\t\t\t\t\tneb_wx_log ("  mprotect %p len=%zu prot=3 ret=%d errno=%d", neb_wx_regions [i].addr, neb_wx_regions [i].len, mr, mr ? errno : 0);\n'
+        '\t\t\t\t}\n'
         '\t\t\t}\n'
         '\t\t}\n'
         '\t} else {\n'
         '\t\tif (neb_wx_wc > 0) neb_wx_wc--;\n'
         '\t\tif (neb_wx_wc == 0) {\n'
-        '\t\t\tfor (int i = 0; i < neb_wx_nregions; i++) {\n'
-        '\t\t\t\tif (!neb_wx_regions [i].active) continue;\n'
-        '\t\t\t\tint mr = mprotect (neb_wx_regions [i].addr, neb_wx_regions [i].len, PROT_READ | PROT_EXEC);\n'
-        '\t\t\t\tneb_wx_log ("  mprotect %p len=%zu prot=5 ret=%d errno=%d", neb_wx_regions [i].addr, neb_wx_regions [i].len, mr, mr ? errno : 0);\n'
-        '\t\t\t\tif (mr == 0)\n'
-        '\t\t\t\t\tsys_icache_invalidate (neb_wx_regions [i].addr, neb_wx_regions [i].len);\n'
+        '\t\t\tif (neb_wx_rwed_n > 0) {\n'
+        '\t\t\t\t/* [R222] 翻回 rwed ∪ act（act 里可能混入 handler 手翻页，并集兜住） */\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_rwed_n; i++)\n'
+        '\t\t\t\t\tneb_wx_flip_range (neb_wx_rwed_addr [i], neb_wx_rwed_len [i], 0);\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_act_n; i++)\n'
+        '\t\t\t\t\tneb_wx_flip_range (neb_wx_act_addr [i], neb_wx_act_len [i], 0);\n'
+        '\t\t\t\tneb_wx_rwed_n = 0;\n'
+        '\t\t\t} else {\n'
+        '\t\t\t\t/* 回退模式：全局翻回 R-X + icache */\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_nregions; i++) {\n'
+        '\t\t\t\t\tif (!neb_wx_regions [i].active) continue;\n'
+        '\t\t\t\t\tint mr = mprotect (neb_wx_regions [i].addr, neb_wx_regions [i].len, PROT_READ | PROT_EXEC);\n'
+        '\t\t\t\t\tneb_wx_log ("  mprotect %p len=%zu prot=5 ret=%d errno=%d", neb_wx_regions [i].addr, neb_wx_regions [i].len, mr, mr ? errno : 0);\n'
+        '\t\t\t\t\tif (mr == 0)\n'
+        '\t\t\t\t\t\tsys_icache_invalidate (neb_wx_regions [i].addr, neb_wx_regions [i].len);\n'
+        '\t\t\t\t}\n'
         '\t\t\t}\n'
+        '\t\t\tneb_wx_act_n = 0;      /* 编译窗口结束，清活跃集合 */\n'
+        '\t\t\tneb_wx_act_overflow = 0;\n'
         '\t\t}\n'
         '\t}\n'
-        '\tneb_wx_log ("set_write(%d) done wc=%d", writable, neb_wx_wc);\n'
+        '\tneb_wx_log ("set_write(%d) done wc=%d rwed=%d act=%d", writable, neb_wx_wc, neb_wx_rwed_n, neb_wx_act_n);\n'
         '\tpthread_mutex_unlock (&neb_wx_mutex);\n'
         '}\n'
         '\n'
