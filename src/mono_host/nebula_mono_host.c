@@ -2796,11 +2796,20 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         mach_port_t obj220 = MACH_PORT_NULL;
         kern_return_t kr220 = vm_region_64(mach_task_self(), &a220, &sz220,
                              VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi220, &cnt220, &obj220);
+        /* [R221] 修正 R220 判据失效：R220 要求"取证瞬间 prot=W且无X"(RW/X=0)，
+           但本 handler 取证本身有大量耗时(vm_region_64 + 寄存器 fprintf + vm_read PC_CTX
+           + LR页 vm_region)，等读到 bi220 时编译线程早已 disable_write 把页翻回 R-X。
+           R221 真机铁证：fault页=0x165b30000 prot=0x5(R-X) X=1 max=0x7 sig=10，pc=0x165b32758
+           在该页内、movz/movk x16;br x16 跳板取指 SIGBUS —— 页已被翻回可执行，R220 判据
+           (W && !X) 0 次命中，直接转发 mono 崩溃。
+           修法：判据改用【不随取证滞后的稳定特征】——私有匿名(shared=0) + max含X + max含W
+           (max=0x7 是 mono JIT chunk 铁证；UnityFramework 签名页 max=0x5 无W，天然排除)。
+           命中即强制 vm_protect(R-X)+刷icache 后 return 重试；当前 prot 无论是 RW/X=0
+           (翻转中) 还是 R-X/X=1(已翻回，取证滞后) 都一律翻回 R-X。节流8次防乒乓。 */
         if (kr220 == KERN_SUCCESS && pg220 >= a220 && pg220 < a220 + sz220 &&
             bi220.shared == 0 &&
-            (bi220.protection & VM_PROT_WRITE) &&
-            !(bi220.protection & VM_PROT_EXECUTE) &&
-            (bi220.max_protection & VM_PROT_EXECUTE)) {
+            (bi220.max_protection & VM_PROT_EXECUTE) &&
+            (bi220.max_protection & VM_PROT_WRITE)) {
             /* 按页节流：同一页 2s 内 >8 次自愈判定为乒乓，停止自愈转交 mono handler */
             uintptr_t key220 = (uintptr_t)pg220;
             int slot220 = -1;
@@ -2817,8 +2826,12 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                VM_PROT_READ | VM_PROT_EXECUTE);
                     sys_icache_invalidate((void *)pg220, (size_t)ps220);
                     if (g_logfp) {
-                        fprintf(g_logfp, "[R220] 自愈 SIGBUS 页=0x%lx RW/X=0 -> R-X, 重试取指 (n=%d)\n",
-                                (unsigned long)pg220, n220);
+                        fprintf(g_logfp, "[R221] 自愈取指SIGBUS 页=0x%lx 取证时prot=0x%x(R=%d W=%d X=%d) max=0x%x -> 强制R-X+刷icache重试 (n=%d)\n",
+                                (unsigned long)pg220, bi220.protection,
+                                !!(bi220.protection & VM_PROT_READ),
+                                !!(bi220.protection & VM_PROT_WRITE),
+                                !!(bi220.protection & VM_PROT_EXECUTE),
+                                bi220.max_protection, n220);
                         fflush(g_logfp);
                     }
                     return;   /* 已修：不转发 mono handler，CPU 重新取指该页指令 */
@@ -2861,6 +2874,10 @@ static void neb_r158_install_chained(void)
     hlog("[host][R220] 根因:本机pjwp=NULL(冒烟实证),mono W^X退化成进程级翻全部JIT页;后台pthread取指撞RW/X=0瞬态->SIGBUS(R219 fault页0x10af08000 prot=3 max=7 X=0)。");
     hlog("[host][R220] 修法(0降级·只改host.c·不碰mono源码/DLL/IPA/PC联机):SIGBUS fault页若是私有匿名+RW无X+max含X(mono JIT chunk被翻RW特征),就地vm_protect翻回R-X+刷icache后return重试,只翻该16K页不动邻页/引用计数;按页节流8次防乒乓。");
     hlog("[host][R220] 真机验收:boot出现本banner;不再崩于t+11s的0x10af08000 SIGBUS;[R220]自愈日志按需出现且n<=8;PatchAll保持跑满进NOS大厅。");
+    hlog("[host][R221] ===== R220判据失效修正:取证滞后导致页已翻回R-X,X=1,旧判据(W&&!X)0次命中 =====");
+    hlog("[host][R221] 真机铁证: fault页=0x165b30000 prot=0x5(R-X) max=0x7 X=1 sig=10, pc=0x165b32758在该页内(movz/movk x16;br x16跳板取指),R220判据0命中直接转发mono崩。");
+    hlog("[host][R221] 修法(0降级·只改host.c):判据改用稳定特征 shared=0+max含X+max含W(max=0x7=mono JIT chunk,签名页max=0x5无W天然排除),不再依赖随取证滞后的当前prot;命中一律强制R-X+刷icache+return重试,节流8次。");
+    hlog("[host][R221] 真机验收:boot出现本banner;不再崩于t+10s的0x165b30000 SIGBUS;[R221]自愈日志出现且n<=8;PatchAll跑满进NOS大厅。");
 }
 
 /* —— [第十五轮] thread 级 mach 异常端口：先于 BSD signal 抓取真实 fault 地址 ——
