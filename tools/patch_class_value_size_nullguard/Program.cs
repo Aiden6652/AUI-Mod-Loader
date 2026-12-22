@@ -56,6 +56,68 @@ class PatchClassValueSizeNullGuard
         if (n > 0) Console.WriteLine("[r219]   同模块调用点重定向 " + n + " 处 -> wrapper");
     }
 
+    // [R226] 生成 null 守卫 wrapper 的 IL。
+    //   R219 真机 InvalidProgramException: Invalid IL code in IL2CPP:il2cpp_class_value_size
+    //   (intptr,uint&): IL_0010: ret —— 根因是 R219 把分支目标 retNull 设成 OpCodes.Ldc_I4_0，
+    //   该指令已压 1 个 int32 入栈；null 分支随后又 ldarg.1/ldc.i4.0/stind.i4/ldc.i4.0/ret，
+    //   stind.i4 只弹掉&align与0，先前那个 0 仍留在栈上 -> ret 时栈有 2 个 int32（应恰好 1 个）
+    //   -> mono JIT 编译 trampoline 时报 InvalidProgramException -> HarmonyException: IL Compile Error
+    //   -> PatchAll 在 seq=83 异常终止（ok=81，正常>=150）。
+    //   修法：分支目标改用 Nop（栈中立），null 分支完整写 align=0 后压 1 个 0 再 ret，两条分支栈均平衡。
+    static void EmitGuardIL(MethodBody body, MethodDefinition raw)
+    {
+        body.Instructions.Clear();
+        body.InitLocals = false;
+        var il = body.GetILProcessor();
+        var nullBranch = il.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brfalse_S, nullBranch);   // klass == 0 -> null 分支
+        il.Emit(OpCodes.Ldarg_0);                 // klass
+        il.Emit(OpCodes.Ldarg_1);                 // ref uint align
+        il.Emit(OpCodes.Call, raw);               // 调 _Raw
+        il.Emit(OpCodes.Ret);                     // 栈 [ret] -> 返回
+        il.Append(nullBranch);                    // Nop，栈 []
+        il.Emit(OpCodes.Ldarg_1);                 // [&align]
+        il.Emit(OpCodes.Ldc_I4_0);                // [&align, 0]
+        il.Emit(OpCodes.Stind_I4);                // []，align = 0
+        il.Emit(OpCodes.Ldc_I4_0);                // [0]
+        il.Emit(OpCodes.Ret);                     // 栈 [0] -> 返回 0
+        VerifyGuardStack(body);
+    }
+
+    // [R226] IL 栈深度自检：保证每条 ret 处栈恰好 1 个 int32、无下溢，防止再产出坏 IL。
+    static void VerifyGuardStack(MethodBody body)
+    {
+        int depth = 0;
+        foreach (var i in body.Instructions)
+        {
+            switch (i.OpCode.Code)
+            {
+                case Code.Ldarg_0: case Code.Ldarg_1: case Code.Ldc_I4_0: depth++; break;
+                case Code.Brfalse_S: depth--; break;
+                case Code.Stind_I4: depth -= 2; break;
+                case Code.Call: depth += 1 - 2; break;  // _Raw(IntPtr, ref uint) -> Int32
+                case Code.Nop: break;
+                case Code.Ret:
+                    if (depth != 1) throw new Exception("[r226] IL 栈校验失败: ret 处深度=" + depth + " (应为 1)");
+                    depth = 0;  // ret 结束当前基本块，进入下一块（null 分支）
+                    break;
+                default: throw new Exception("[r226] 未预期 IL 指令: " + i.OpCode);
+            }
+            if (depth < 0) throw new Exception("[r226] IL 栈下溢: " + i.OpCode);
+        }
+    }
+
+    // [R226] 检测 R219 坏 wrapper（分支目标为 Ldc_I4_0，栈不平衡），支持设备端已有坏 dll 自愈。
+    static bool IsBadR219Wrapper(MethodDefinition w)
+    {
+        if (w.Body == null) return false;
+        foreach (var i in w.Body.Instructions)
+            if (i.OpCode == OpCodes.Brfalse_S || i.OpCode == OpCodes.Brfalse)
+                return i.Operand is Instruction t && t.OpCode == OpCodes.Ldc_I4_0;
+        return false;
+    }
+
     static void PatchOne(ModuleDefinition mod, TypeDefinition type, MethodDefinition m)
     {
         // 期望签名: int il2cpp_class_value_size(IntPtr klass, ref uint align)
@@ -95,22 +157,7 @@ class PatchClassValueSizeNullGuard
 
         var body = new MethodBody(w) { InitLocals = false };
         w.Body = body;
-        var il = body.GetILProcessor();
-
-        var retNull = il.Create(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Brfalse_S, retNull);   // klass == 0 -> no-op
-        il.Emit(OpCodes.Ldarg_0);              // 重新压 klass（brfalse 已弹栈）
-        il.Emit(OpCodes.Ldarg_1);              // ref uint align
-        il.Emit(OpCodes.Call, m);              // 调 _Raw
-        il.Emit(OpCodes.Ret);
-        il.Append(retNull);
-        // klass==0: 先把 align(ref uint) 置 0，再 return 0（栈中立：ldarg.1 压地址，ldc.i4.0 压值，stind.i4 弹两个）
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stind_I4);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ret);
+        EmitGuardIL(body, m);
 
         type.Methods.Add(w);
 
@@ -141,6 +188,18 @@ class PatchClassValueSizeNullGuard
                 && x.Parameters[0].ParameterType.MetadataType == MetadataType.IntPtr);
             // 幂等：wrapper + _Raw 都在、且无残留同名 P/Invoke = 已注入
             if (raw != null && wrapper != null && orig == null) {
+                // [R226] R219 坏 wrapper 自愈（真机 InvalidProgramException IL_0010: ret）
+                if (IsBadR219Wrapper(wrapper)) {
+                    Console.WriteLine("[r226] 检测到 R219 坏 wrapper（null 分支 IL 栈多 1），重建 IL ...");
+                    EmitGuardIL(wrapper.Body, raw);
+                    string tmpFix = path + ".r226tmp";
+                    asm.Write(tmpFix);
+                    asm.Dispose();
+                    File.Copy(tmpFix, path, true);
+                    File.Delete(tmpFix);
+                    Console.WriteLine("[r226] 坏 wrapper 修复完成（IL 栈自检通过）");
+                    return 0;
+                }
                 Console.WriteLine("[r219] 已注入（存在 " + RAW + " 与同名 wrapper），跳过");
                 asm.Dispose();
                 return 0;

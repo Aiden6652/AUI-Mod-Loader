@@ -759,6 +759,11 @@ if command -v dotnet >/dev/null 2>&1; then
   #   修法：P/Invoke 改名 _Raw 保留 EntryPoint + 同名 wrapper，klass==0 时 align=0 返回 0（no-op），
   #   否则原样透传。正常路径 klass!=0 一字不动，跨版本/设备/PC 语义一致；只改 interop 的
   #   Il2CppInterop.Runtime.dll（红线内：不碰模组 dll / IPA），幂等。
+  #   [R226] R222 真机 PatchAll 已推到 seq=83（0 取指 SIGBUS，W^X 根治生效），但报
+  #   HarmonyException: IL Compile Error -> InvalidProgramException: Invalid IL code in
+  #   il2cpp_class_value_size IL_0010: ret。根因=R219 把 brfalse.s 目标 retNull 设成 ldc.i4.0
+  #   （已压 1 个 int32），null 分支 stind.i4 只弹 &align 与 0，ret 时栈残留 2 个（应 1 个）。
+  #   R226 修正：分支目标改 Nop（栈中立）+ IL 栈深度自检 + R219 坏 wrapper 自愈。
   D219_PROJ="$ROOT/../../tools/patch_class_value_size_nullguard/patch_class_value_size_nullguard.csproj"
   if [ -f "$D219_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
     echo "   [R219] il2cpp_class_value_size null-klass 守卫（detour 野 class SIGSEGV 治本，幂等）..."

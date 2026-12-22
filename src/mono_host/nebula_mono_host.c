@@ -4876,6 +4876,12 @@ static void *boot_thread_impl(void *arg) {
              "与R211/R215同链下一环：放行Type cctor污染元数据(r130)，detour拿到null class。");
         hlog("[host][R219] 修法(0降级·只改interop dll)：il2cpp_class_value_size P/Invoke改名_Raw保留EntryPoint+同名wrapper，"
              "klass==0时align=0返回0(no-op)，否则原样透传；正常路径一字不动，跨版本/设备/PC语义一致。");
+        hlog("[host][R226] ===== R219 wrapper IL栈平衡真修：R222真机PatchAll已推到seq=83，R219坏IL成新拦路虎 =====");
+        hlog("[host][R226] R222真机:全程0取指SIGBUS/spin,JIT页SIGBUS根治生效;但seq=83报HarmonyException:IL Compile Error"
+             " -> InvalidProgramException:Invalid IL code in IL2CPP:il2cpp_class_value_size IL_0010:ret。");
+        hlog("[host][R226] 根因:R219把brfalse.s分支目标retNull设成ldc.i4.0(已压1个int32),null分支stind.i4只弹&align与0,"
+             "ret时栈上残留2个int32(应1个)->mono JIT编译trampoline失败。修法:分支目标改Nop(栈中立)+IL栈深度自检+坏wrapper自愈。"
+             "0降级:只改interop dll,签名/EntryPoint/正常路径一字不动。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
