@@ -4899,6 +4899,16 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R228] 修法:补丁工具把ourImagesMap字段访问位Private->Public(保留Static|InitOnly,不动类型/值/初始化),"
              "已打R227的包重跑工具自愈。0降级只改interop dll元数据一位,红线内。"
              "验收:不再FieldAccessException,PatchAll seq>0,sceneLoaded注册完成进NOS大厅+音乐,持续PC原生联机。");
+        hlog("[host][R230] ===== 修 R228 真机 ConvertMethodInfo NRE: 递归注册 Il2CppSystem.Object 死链 =====");
+        hlog("[host][R230] R228真机:R228的Public化生效,PatchAll跑满seq=339 ok=330 down=0;但ConvertDelegate<UnityAction`2>"
+             "->RegisterTypeInIl2Cpp[Il2CppToMonoDelegateReference]仍NRE at ConvertMethodInfo,堆栈两帧RegisterTypeInIl2Cpp重叠。");
+        hlog("[host][R230] 根因:Il2CppToMonoDelegateReference基类是Il2CppSystem.Object(代理类);R227只直取managed System.Object,"
+             "代理类CPS因R197 SKIP cctor恒0->RegisterTypeInIl2Cpp主体Wrap(GetNativeClassPointer(baseType))==null"
+             "->递归注册整个Il2CppSystem.Object->其代理方法在ConvertMethodInfo里NRE(日志无Registered mono type Il2CppSystem.Object铁证)。");
+        hlog("[host][R230] 修法:GetNativeClassPointer特判扩展到Il2CppSystem.Object/UnityEngine.Object代理类,注入静态辅助"
+             "GetInjectedBaseClassPtr(ns,name)遍历ourImagesMap直取il2cpp原生class;代理类拿到真指针后Wrap非null,"
+             "递归注册整条链消失。不碰R197/不注册假类/非3目标类型一字不动,PC零变化。"
+             "验收:不再NRE,sceneLoaded+=完成进NOS大厅+音乐,持续PC原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

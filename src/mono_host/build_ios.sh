@@ -794,6 +794,16 @@ if command -v dotnet >/dev/null 2>&1; then
   #   Cecil 注入 IL 不做可见性检查，但 Mono JIT 编译时严格校验 ldsfld 私有字段。
   #   R228：工具内把 ourImagesMap 访问位 Private->Public（保留 Static|InitOnly，
   #   不动类型/值/初始化），已打 R227 的包重跑即自愈。
+  #   [R230] R228 真机(BUILD=c1e4661)：Public 化生效，PatchAll 跑满 seq=339 ok=330，
+  #   但 ConvertDelegate<UnityAction`2> -> RegisterTypeInIl2Cpp[Il2CppToMonoDelegateReference]
+  #   仍 NRE at ConvertMethodInfo，堆栈两帧 RegisterTypeInIl2Cpp 重叠。根因=
+  #   Il2CppToMonoDelegateReference 基类是代理类 Il2CppSystem.Object（R197 SKIP 其 cctor，
+  #   CPS 恒 0）-> RegisterTypeInIl2Cpp 主体 Wrap(GetNativeClassPointer(baseType))==null
+  #   -> 递归注册整个 Il2CppSystem.Object -> 其代理方法在 ConvertMethodInfo NRE
+  #   （日志无 Registered mono type Il2CppSystem.Object 铁证）。R230：特判扩展到
+  #   Il2CppSystem.Object / UnityEngine.Object 代理类，注入静态辅助
+  #   GetInjectedBaseClassPtr(ns,name) 遍历 ourImagesMap 直取 il2cpp 原生 class，
+  #   代理类拿到真指针后 Wrap 非 null，递归注册整条链消失。
   D227_PROJ="$ROOT/../../tools/patch_object_classptr/patch_object_classptr.csproj"
   if [ -f "$D227_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
     echo "   [R227] System.Object 原生类指针直取（修 RegisterTypeInIl2Cpp 递归到顶 ArgumentException，幂等）..."

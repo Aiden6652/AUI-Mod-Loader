@@ -1,4 +1,27 @@
 // ============================================================================
+// R230: 修 R228 真机 ConvertMethodInfo NRE —— 递归注册 Il2CppSystem.Object 死链
+//
+// 真机 R228(BUILD=c1e4661)：R228 的 ourImagesMap Public 化生效，PatchAll 跑满
+// seq=339 ok=330 down=0；但 ConvertDelegate<UnityAction`2> ->
+// RegisterTypeInIl2Cpp<Il2CppToMonoDelegateReference> 仍 NRE at ConvertMethodInfo：
+//   at ClassInjector.ConvertMethodInfo(MethodInfo, INativeClassStruct)
+//   at ClassInjector.RegisterTypeInIl2Cpp(Type, RegisterTypeOptions)   ← 递归内层
+//   at ClassInjector.RegisterTypeInIl2Cpp(Type, RegisterTypeOptions)   ← 外层
+//   at ClassInjector.RegisterTypeInIl2Cpp[Il2CppToMonoDelegateReference]()
+//   at DelegateSupport.ConvertDelegate[UnityAction`2](Delegate)
+// 根因（真机日志闭环）：Il2CppToMonoDelegateReference 的基类是 Il2CppSystem.Object
+//   （代理类）。R227 只对 managed System.Object 直取；代理类 CPS<Il2CppSystem.Object>
+//   因 R197 SKIP 其 cctor 恒 0 -> RegisterTypeInIl2Cpp 主体 Wrap(GetNativeClassPointer(
+//   baseType))==null -> 递归 RegisterTypeInIl2Cpp(Il2CppSystem.Object)（真机两帧
+//   RegisterTypeInIl2Cpp 重叠 + 日志无 Registered mono type Il2CppSystem.Object 铁证）
+//   -> 其代理方法 ToString/Equals 在 ConvertMethodInfo 里 NRE。
+// 修法：GetNativeClassPointer 特判扩展 —— type.FullName == "Il2CppSystem.Object" /
+//   "UnityEngine.Object"（R197 SKIP 的两个代理类）同样注入静态辅助
+//   GetInjectedBaseClassPtr(ns, name) 遍历 ourImagesMap 直取 il2cpp 原生 class。
+//   代理类拿到真指针后 Wrap 非 null，递归注册整条链消失。不碰 R197、不注册假类、
+//   非 3 个目标类型一字不动（PC 零变化）。0 降级，红线内。
+// ============================================================================
+//
 // R228: 修 R227 真机 FieldAccessException（ourImagesMap 私有不可访问）
 //
 // 真机 R227(BUILD=cce3076)：NebulaManualExecute 在 NebulaVersionCompat.Install()
@@ -106,15 +129,18 @@ class Program
             asm.Dispose(); return 1;
         }
 
-        // 幂等：方法体内已有 "System"/"Object" 两个 ldstr + il2cpp_class_from_name 调用
+        // 幂等：GetNativeClassPointer 已引用 R230 helper（或旧 R227 ldstr "Object"）
         bool injected = false;
-        foreach (var i in m.Body.Instructions)
-            if (i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Object") { injected = true; break; }
+        foreach (var mm in store.Methods)
+            if (mm.Name == "GetInjectedBaseClassPtr") { injected = true; break; }
+        if (!injected)
+            foreach (var i in m.Body.Instructions)
+                if (i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Object") { injected = true; break; }
         if (injected)
         {
             Console.WriteLine(visFixed
-                ? "[r228] 已注入 System.Object 分支，但 ourImagesMap 原为 Private -> 已改 Public 自愈"
-                : "[r227] 已注入（GetNativeClassPointer 含 System.Object 直取分支），跳过");
+                ? "[r230] 已注入 R230 直取分支，但 ourImagesMap 原为 Private -> 已改 Public 自愈"
+                : "[r230] 已注入（GetNativeClassPointer 含 3 类直取 + helper），跳过");
             if (visFixed)
             {
                 string tmpId = path + ".r228tmp";
@@ -157,62 +183,115 @@ class Program
 
         var il = m.Body.GetILProcessor();
         var orig = m.Body.Instructions[0];
-        var vIt = new VariableDefinition(tIEnumr);
-        m.Body.Variables.Add(vIt);
-        m.Body.InitLocals = true;
 
-        // 构造分支指令（先建目标，再填充）
-        var brOrig = il.Create(OpCodes.Brfalse, orig);
-        var brFail = null as Instruction;
-        var brFound = null as Instruction;
-        var brLoop = null as Instruction;
+        // [R230] 注入静态辅助方法：GetInjectedBaseClassPtr(ns, name) —— 遍历 ourImagesMap
+        // 直取指定 il2cpp 类的原生指针。R227 只特判了 managed System.Object；但
+        // Il2CppToMonoDelegateReference 的基类是 Il2CppSystem.Object（代理类，其 cctor 被
+        // R197 SKIP -> CPS 恒 0），Wrap(GetNativeClassPointer(baseType))==null 触发
+        // RegisterTypeInIl2Cpp 递归注册整个 Il2CppSystem.Object，其代理方法在
+        // ConvertMethodInfo 里 NRE（真机 R228 堆栈两帧 RegisterTypeInIl2Cpp 重叠铁证）。
+        // 对 Il2CppSystem.Object / UnityEngine.Object 代理类同样直取后，Wrap 非 null，
+        // 递归注册整条链消失。不碰 R197、不注册假类、正常类型零变化。
+        var tString = mod.ImportReference(typeof(string));
+        var mTypeFullName = mod.ImportReference(typeof(Type).GetProperty("FullName").GetGetMethod());
+        var mStringEq = mod.ImportReference(typeof(string).GetMethod("op_Equality",
+            new[] { typeof(string), typeof(string) }));
+
+        var helper = new MethodDefinition("GetInjectedBaseClassPtr",
+            MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, tIntPtr);
+        helper.Parameters.Add(new ParameterDefinition("ns", ParameterAttributes.None, tString));
+        helper.Parameters.Add(new ParameterDefinition("name", ParameterAttributes.None, tString));
+        helper.Body = new MethodBody(helper) { InitLocals = true };
+        var hIt = new VariableDefinition(tIEnumr);
+        helper.Body.Variables.Add(hIt);
+        var hil = helper.Body.GetILProcessor();
+
+        var hLoop = hil.Create(OpCodes.Ldloc, hIt);
+        var hFail = hil.Create(OpCodes.Ldsfld, mIntPtrZero);
+        var hRet = hil.Create(OpCodes.Ret);
+        var hBrFound = hil.Create(OpCodes.Brtrue, hRet);
+        var hBrLoop = hil.Create(OpCodes.Br, hLoop);
+        var hBrFail = hil.Create(OpCodes.Brfalse, hFail);
+        foreach (var ins in new[]
+        {
+            hil.Create(OpCodes.Ldsfld, imagesMap),
+            hil.Create(OpCodes.Callvirt, mGetValues),
+            hil.Create(OpCodes.Callvirt, mGetEnumerator),
+            hil.Create(OpCodes.Stloc, hIt),
+            hLoop,
+            hil.Create(OpCodes.Callvirt, mMoveNext),
+            hBrFail,
+            hil.Create(OpCodes.Ldloc, hIt),
+            hil.Create(OpCodes.Callvirt, mGetCurrent),
+            hil.Create(OpCodes.Unbox_Any, tIntPtr),
+            hil.Create(OpCodes.Ldarg_0),
+            hil.Create(OpCodes.Ldarg_1),
+            hil.Create(OpCodes.Call, mFromName),
+            hil.Create(OpCodes.Dup),
+            hil.Create(OpCodes.Ldsfld, mIntPtrZero),
+            hil.Create(OpCodes.Call, mIntPtrNe),
+            hBrFound,
+            hil.Create(OpCodes.Pop),
+            hBrLoop,
+            hFail,
+            hRet,
+        }) hil.Append(ins);
+
+        // helper 栈自检
+        try { VerifyStack(helper); }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine("[r230] helper IL 栈校验失败: " + e.Message);
+            return 1;
+        }
+        store.Methods.Add(helper);
+        var mHelper = mod.ImportReference(helper);
+
+        // 入口特判：managed System.Object / 代理 Il2CppSystem.Object / UnityEngine.Object
+        // 命中 → call helper 直取；未命中 → fallthrough 原逻辑一字不动
+        var directSO = new List<Instruction>
+        {
+            il.Create(OpCodes.Ldstr, "System"),
+            il.Create(OpCodes.Ldstr, "Object"),
+            il.Create(OpCodes.Call, mHelper),
+            il.Create(OpCodes.Ret),
+        };
+        var directUO = new List<Instruction>
+        {
+            il.Create(OpCodes.Ldstr, "UnityEngine"),
+            il.Create(OpCodes.Ldstr, "Object"),
+            il.Create(OpCodes.Call, mHelper),
+            il.Create(OpCodes.Ret),
+        };
+        var brDirectSO1 = il.Create(OpCodes.Brtrue, directSO[0]);
+        var brDirectSO2 = il.Create(OpCodes.Brtrue, directSO[0]);
+        var brDirectUO = il.Create(OpCodes.Brtrue, directUO[0]);
 
         var prefix = new List<Instruction>
         {
+            // 特判1: type == typeof(System.Object)（managed）
             il.Create(OpCodes.Ldarg_0),
             il.Create(OpCodes.Ldtoken, tObject),
             il.Create(OpCodes.Call, mGetTypeFromHandle),
             il.Create(OpCodes.Call, mTypeEq),
-            brOrig,
-            il.Create(OpCodes.Ldsfld, imagesMap),
-            il.Create(OpCodes.Callvirt, mGetValues),
-            il.Create(OpCodes.Callvirt, mGetEnumerator),
-            il.Create(OpCodes.Stloc, vIt),
+            brDirectSO1,
+            // 特判2: type.FullName == "Il2CppSystem.Object"（代理）
+            il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Callvirt, mTypeFullName),
+            il.Create(OpCodes.Ldstr, "Il2CppSystem.Object"),
+            il.Create(OpCodes.Call, mStringEq),
+            brDirectSO2,
+            // 特判3: type.FullName == "UnityEngine.Object"（代理）
+            il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Callvirt, mTypeFullName),
+            il.Create(OpCodes.Ldstr, "UnityEngine.Object"),
+            il.Create(OpCodes.Call, mStringEq),
+            brDirectUO,
         };
-        var loopStart = il.Create(OpCodes.Ldloc, vIt);
-        brFail = il.Create(OpCodes.Brfalse, orig); // 占位，稍后改指向 failZero
-        brFound = il.Create(OpCodes.Brtrue, orig); // 占位，稍后改指向 found
-        brLoop = il.Create(OpCodes.Br, loopStart);
-        var failZero = il.Create(OpCodes.Ldsfld, mIntPtrZero);
-
-        var tail = new List<Instruction>
-        {
-            loopStart,
-            il.Create(OpCodes.Callvirt, mMoveNext),
-            brFail,
-            il.Create(OpCodes.Ldloc, vIt),
-            il.Create(OpCodes.Callvirt, mGetCurrent),
-            il.Create(OpCodes.Unbox_Any, tIntPtr),
-            il.Create(OpCodes.Ldstr, "System"),
-            il.Create(OpCodes.Ldstr, "Object"),
-            il.Create(OpCodes.Call, mFromName),
-            il.Create(OpCodes.Dup),
-            il.Create(OpCodes.Ldsfld, mIntPtrZero),
-            il.Create(OpCodes.Call, mIntPtrNe),
-            brFound,
-            il.Create(OpCodes.Pop),
-            brLoop,
-            failZero,
-            il.Create(OpCodes.Ret),
-        };
-        // 修正占位目标
-        brFail.Operand = failZero;
-        brFound.Operand = failZero; // 下面紧接 ret；brFound 到 failZero 会多压 0，改为指向 ret
-        var retIns = tail[tail.Count - 1];
-        brFound.Operand = retIns;
 
         foreach (var ins in prefix) il.InsertBefore(orig, ins);
-        foreach (var ins in tail) il.InsertBefore(orig, ins);
+        foreach (var ins in directSO) il.InsertBefore(orig, ins);
+        foreach (var ins in directUO) il.InsertBefore(orig, ins);
 
         // 栈深度自检：模拟该方法的控制流栈深（线性 + 分支目标）
         try { VerifyStack(m); }
@@ -228,8 +307,8 @@ class Program
         File.Copy(tmp, path, true);
         File.Delete(tmp);
         Console.WriteLine(visFixed
-            ? "[r228] 已注入 System.Object 分支 + ourImagesMap Private->Public（修 FieldAccessException）"
-            : "[r227] 已注入 GetNativeClassPointer: System.Object -> 遍历 ourImagesMap 直取 il2cpp System.Object");
+            ? "[r230] 已注入 3 类直取（System.Object/Il2CppSystem.Object/UnityEngine.Object）+ ourImagesMap Private->Public"
+            : "[r230] 已注入 GetNativeClassPointer 3 类直取 + helper GetInjectedBaseClassPtr");
         return 0;
     }
 
