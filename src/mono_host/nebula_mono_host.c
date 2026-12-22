@@ -4899,16 +4899,16 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R228] 修法:补丁工具把ourImagesMap字段访问位Private->Public(保留Static|InitOnly,不动类型/值/初始化),"
              "已打R227的包重跑工具自愈。0降级只改interop dll元数据一位,红线内。"
              "验收:不再FieldAccessException,PatchAll seq>0,sceneLoaded注册完成进NOS大厅+音乐,持续PC原生联机。");
-        hlog("[host][R230] ===== 修 R228 真机 ConvertMethodInfo NRE: 递归注册 Il2CppSystem.Object 死链 =====");
-        hlog("[host][R230] R228真机:R228的Public化生效,PatchAll跑满seq=339 ok=330 down=0;但ConvertDelegate<UnityAction`2>"
-             "->RegisterTypeInIl2Cpp[Il2CppToMonoDelegateReference]仍NRE at ConvertMethodInfo,堆栈两帧RegisterTypeInIl2Cpp重叠。");
-        hlog("[host][R230] 根因:Il2CppToMonoDelegateReference基类是Il2CppSystem.Object(代理类);R227只直取managed System.Object,"
-             "代理类CPS因R197 SKIP cctor恒0->RegisterTypeInIl2Cpp主体Wrap(GetNativeClassPointer(baseType))==null"
-             "->递归注册整个Il2CppSystem.Object->其代理方法在ConvertMethodInfo里NRE(日志无Registered mono type Il2CppSystem.Object铁证)。");
-        hlog("[host][R230] 修法:GetNativeClassPointer特判扩展到Il2CppSystem.Object/UnityEngine.Object代理类,注入静态辅助"
-             "GetInjectedBaseClassPtr(ns,name)遍历ourImagesMap直取il2cpp原生class;代理类拿到真指针后Wrap非null,"
-             "递归注册整条链消失。不碰R197/不注册假类/非3目标类型一字不动,PC零变化。"
-             "验收:不再NRE,sceneLoaded+=完成进NOS大厅+音乐,持续PC原生联机。");
+        hlog("[host][R231] ===== 修 R230 真机 AddComponent SIGSEGV: 特判分支贯穿 bug =====");
+        hlog("[host][R231] R230真机:PatchAll seq=3 ok=3(仅ServerScroll),插件加载首次推进到AudioBridge;但Load内AddComponent<BridgeRunner>"
+             "崩于MethodInfoStoreGeneric cctor -> il2cpp_class_get_type(CPS<T>=0) -> internal_from_handle -> il2cpp_type_get_object SIGSEGV;"
+             "无Registered mono type BridgeRunner(R228真机同位置注册成功铁证)。");
+        hlog("[host][R231] 根因=R230特判注入控制流bug:检3(UnityEngine.Object)的false分支未跳回原方法体,贯穿进directSO块,"
+             "使任意类型GetNativeClassPointer都返回System.Object指针(非0)->RegisterTypeInIl2Cpp开头!=0直接return不注册"
+             "->CPS<BridgeRunner>恒0->AddComponent store cctor SIGSEGV。栈平衡所以栈校验没抓到,坏的是跳转边。");
+        hlog("[host][R231] 修法:检3末尾补无条件br orig,未命中全回原体;新增结构断言5项(贯穿边/跳转目标/入口守护)+运行时探针自测"
+             "(非特判类型实调GetNativeClassPointer,进helper必NRE即FAIL)。三路+探针全过。"
+             "验收:Registered mono type BridgeRunner重现,AudioBridge auto-runner installed,Nebula继续加载进大厅。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

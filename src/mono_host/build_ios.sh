@@ -804,6 +804,14 @@ if command -v dotnet >/dev/null 2>&1; then
   #   Il2CppSystem.Object / UnityEngine.Object 代理类，注入静态辅助
   #   GetInjectedBaseClassPtr(ns,name) 遍历 ourImagesMap 直取 il2cpp 原生 class，
   #   代理类拿到真指针后 Wrap 非 null，递归注册整条链消失。
+  #   [R231] R230 真机(BUILD=b2d25d2)：特判注入有控制流 bug——检3(UnityEngine.Object)
+  #   的 false 分支贯穿进 directSO 块，任意类型 GetNativeClassPointer 都返回
+  #   System.Object 指针(非0) -> RegisterTypeInIl2Cpp 开头 !=0 直接 return 不注册 ->
+  #   CPS<BridgeRunner> 恒 0 -> AddComponent store cctor il2cpp_class_get_type(0)
+  #   -> il2cpp_type_get_object SIGSEGV（插件加载推进到 AudioBridge，无 Registered
+  #   mono type BridgeRunner，R228 同位置注册成功为铁证）。栈平衡所以栈校验没抓到。
+  #   修法：检3 末尾补无条件 br orig；新增结构断言 5 项 + 运行时探针自测
+  #   （非特判类型实调，进 helper 必 NRE 即 FAIL）。
   D227_PROJ="$ROOT/../../tools/patch_object_classptr/patch_object_classptr.csproj"
   if [ -f "$D227_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
     echo "   [R227] System.Object 原生类指针直取（修 RegisterTypeInIl2Cpp 递归到顶 ArgumentException，幂等）..."

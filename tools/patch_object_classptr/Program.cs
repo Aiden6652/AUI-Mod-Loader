@@ -266,6 +266,12 @@ class Program
         var brDirectSO1 = il.Create(OpCodes.Brtrue, directSO[0]);
         var brDirectSO2 = il.Create(OpCodes.Brtrue, directSO[0]);
         var brDirectUO = il.Create(OpCodes.Brtrue, directUO[0]);
+        // R231 修 R230 真机 AddComponent SIGSEGV：检3 false 分支曾贯穿进 directSO 块，
+        // 使任意类型 GetNativeClassPointer 都返回 System.Object 指针(非0) ->
+        // RegisterTypeInIl2Cpp 开头 !=0 直接 return 不注册 -> CPS<BridgeRunner> 恒 0 ->
+        // MethodInfoStore cctor il2cpp_class_get_type(0) -> il2cpp_type_get_object SIGSEGV。
+        // 修法：检3 末尾补无条件 br orig，未命中全部回到原方法体。
+        var brOrig = il.Create(OpCodes.Br, orig);
 
         var prefix = new List<Instruction>
         {
@@ -287,11 +293,36 @@ class Program
             il.Create(OpCodes.Ldstr, "UnityEngine.Object"),
             il.Create(OpCodes.Call, mStringEq),
             brDirectUO,
+            brOrig,
         };
 
         foreach (var ins in prefix) il.InsertBefore(orig, ins);
         foreach (var ins in directSO) il.InsertBefore(orig, ins);
         foreach (var ins in directUO) il.InsertBefore(orig, ins);
+
+        // [R231] 结构断言：控制流边白名单检查（栈校验抓不住贯穿 bug，R230 教训）。
+        // 1) directSO 块入口只允许来自两个 brtrue；2) directUO 块入口只允许来自 brDirectUO
+        //    的跳转（前一指令必须是 SO 块的 ret，绝不能是可贯穿的比较指令）；
+        // 3) brOrig 必须指向 orig；4) 三个 brtrue 目标必须正确。
+        void AssertPrev(Instruction blockEntry, Instruction expectedPrev, string what)
+        {
+            var prev = blockEntry.Previous;
+            if (prev != expectedPrev)
+                throw new Exception("[r231] 结构断言失败 " + what + ": " + blockEntry + " 的前一指令是 " + prev);
+        }
+        AssertPrev(directSO[0], brOrig, "directSO入口(必须由brOrig守护,不可贯穿)");
+        AssertPrev(directUO[0], directSO[3], "directUO入口(SO块ret之后)");
+        if (brOrig.Operand != orig) throw new Exception("[r231] brOrig 目标错误");
+        if (brDirectSO1.Operand != directSO[0] || brDirectSO2.Operand != directSO[0])
+            throw new Exception("[r231] SO brtrue 目标错误");
+        if (brDirectUO.Operand != directUO[0]) throw new Exception("[r231] UO brtrue 目标错误");
+        // 5) 贯穿边检查：brtrue 的 FALSE 分支才是 fallthrough。检3 的 false 必须落在
+        //    brOrig（无条件跳回原体），绝不能贯穿进 directSO 块（R230 真机 bug）。
+        if (brDirectUO.Next != brOrig)
+            throw new Exception("[r231] 贯穿边错误: 检3 fallthrough -> " + brDirectUO.Next + "（应为 brOrig）");
+        if (brDirectSO1.Next == directSO[0] || brDirectSO2.Next == directSO[0])
+            throw new Exception("[r231] 贯穿边错误: 检1/检2 false 路径落入 directSO 块");
+        Console.WriteLine("[r231] 结构断言 5 项全过（贯穿边/跳转目标/入口守护）");
 
         // 栈深度自检：模拟该方法的控制流栈深（线性 + 分支目标）
         try { VerifyStack(m); }
@@ -309,6 +340,30 @@ class Program
         Console.WriteLine(visFixed
             ? "[r230] 已注入 3 类直取（System.Object/Il2CppSystem.Object/UnityEngine.Object）+ ourImagesMap Private->Public"
             : "[r230] 已注入 GetNativeClassPointer 3 类直取 + helper GetInjectedBaseClassPtr");
+
+        // [R231] 运行时探针自测：用非特判类型(Guid)实调 GetNativeClassPointer。
+        // 若存在贯穿 bug，Guid 会进 helper -> ourImagesMap 本地为 null -> NRE；
+        // 修好时走原方法体 -> CPS<Guid> 反射取值 -> 本地干净返回 IntPtr.Zero
+        // （或因本地无 il2cpp 抛 DllNotFound/TypeInit——那是"走了原体"的信号，不算失败）。
+        try
+        {
+            var patched = System.Reflection.Assembly.LoadFile(path);
+            var cpsType = patched.GetType("Il2CppInterop.Runtime.Il2CppClassPointerStore");
+            var gncp = cpsType.GetMethod("GetNativeClassPointer",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            var result = gncp.Invoke(null, new object[] { typeof(System.Version) });
+            Console.WriteLine("[r231] 探针自测 PASS: GetNativeClassPointer(Guid)=" + result + " (期望 IntPtr.Zero，未进 helper)");
+        }
+        catch (Exception e)
+        {
+            var inner = e is System.Reflection.TargetInvocationException tie ? tie.InnerException : e;
+            if (inner is NullReferenceException)
+            {
+                Console.Error.WriteLine("[r231] 探针自测 FAIL: 非特判类型进入了 helper（贯穿 bug 复现）: " + inner.Message);
+                return 1;
+            }
+            Console.WriteLine("[r231] 探针自测 PASS(弱): 走原方法体本地异常(无il2cpp,预期)=" + inner.GetType().Name);
+        }
         return 0;
     }
 
