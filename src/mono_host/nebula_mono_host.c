@@ -2686,8 +2686,10 @@ static uintptr_t g_r220_pages[16];
 static int g_r220_counts[16];
 
 /* [R222] mono 侧活跃写窗口登记（实现在 mono-mmap.c wx_block，同 dylib 链接）：
-   写 fault 兜底时把漏登记页补进活跃集合，disable_write 时统一翻回 R-X。 */
-extern void nebula_mono_wx_set_active (void *ptr, unsigned int size);
+   写 fault 兜底时把漏登记页补进活跃集合，disable_write 时统一翻回 R-X。
+   [R223] weak：桌面构建(build.sh 用 brew mono，无此符号)链接期不能断链；
+   iOS 构建(mono-mmap.c patch 注入实现)解析到真函数；桌面/未注入时为 NULL 走跳过分支。 */
+extern void nebula_mono_wx_set_active (void *ptr, unsigned int size) __attribute__((weak));
 
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
@@ -2866,8 +2868,11 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
                     if (n220 <= 16) {
                         /* [R222] 兜底：漏登记的写路径 —— 登记进活跃集合(disable_write 会翻回)
-                           + 翻 RW + return 让写继续。 */
-                        nebula_mono_wx_set_active((void *)pg220, (unsigned)ps220);
+                           + 翻 RW + return 让写继续。
+                           [R223] weak 判空：桌面/未注入 mono 无此符号，跳过 set_active 只翻 RW
+                           （桌面不走这套 JIT 页自愈，不会触发此分支）。 */
+                        if (nebula_mono_wx_set_active)
+                            nebula_mono_wx_set_active((void *)pg220, (unsigned)ps220);
                         vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
                                    VM_PROT_READ | VM_PROT_WRITE);
                         if (g_logfp) {
