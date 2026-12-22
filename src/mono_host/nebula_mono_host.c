@@ -2685,16 +2685,12 @@ static int g_r158_chain_installed = 0;
 static uintptr_t g_r220_pages[16];
 static int g_r220_counts[16];
 
-/* [R222] mono 侧活跃写窗口登记（实现在 mono-mmap.c wx_block，同 dylib 链接）：
-   写 fault 兜底时把漏登记页补进活跃集合，disable_write 时统一翻回 R-X。
-   [R224] weak_import：桌面构建(build.sh 用 brew mono，无此符号)链接期不能断链；
-   iOS 构建(mono-mmap.c patch 注入实现)解析到真函数；桌面/未注入时为 NULL 走跳过分支。
-   注意 Mach-O 上未定义外部符号必须用 weak_import（weak 只用于弱定义，仍报 undefined）。 */
-#if defined(__APPLE__)
-extern void nebula_mono_wx_set_active (void *ptr, unsigned int size) __attribute__((weak_import));
-#else
-extern void nebula_mono_wx_set_active (void *ptr, unsigned int size) __attribute__((weak));
-#endif
+/* [R225] host 不直接引用 mono 静态库内部符号（nebula_mono_wx_set_active）。
+   原 R222 在此 weak/weak_import 引用它做写 fault 兜底登记，但桌面 CI(build.sh 用 brew mono)
+   链接期报 undefined symbol arm64；且该登记是【重复】：能被 codeman 分配的页本就在 mono 的
+   act 集合里，disable_write 会统一翻回 R-X，无需 host 再登记。R220~R224 真机此写 fault
+   分支从未触发（全是 SIGBUS 取指 fault）。故直接去除跨模块符号依赖，host 只做 vm_protect
+   翻 RW，保持自包含、桌面/iOS 均可编译。 */
 
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
@@ -2872,16 +2868,13 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     (bi220.protection & VM_PROT_EXECUTE)) {
                     int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
                     if (n220 <= 16) {
-                        /* [R222] 兜底：漏登记的写路径 —— 登记进活跃集合(disable_write 会翻回)
-                           + 翻 RW + return 让写继续。
-                           [R223] weak 判空：桌面/未注入 mono 无此符号，跳过 set_active 只翻 RW
-                           （桌面不走这套 JIT 页自愈，不会触发此分支）。 */
-                        if (nebula_mono_wx_set_active)
-                            nebula_mono_wx_set_active((void *)pg220, (unsigned)ps220);
+                        /* [R225] 兜底：漏登记的写路径 —— 直接翻 RW + return 让写继续。
+                           不再调 mono 内部 set_active（跨模块符号导致桌面 CI 断链；
+                           该页若属 codeman 分配本就在 act 集合，disable_write 会翻回 R-X）。 */
                         vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
                                    VM_PROT_READ | VM_PROT_WRITE);
                         if (g_logfp) {
-                            fprintf(g_logfp, "[R222] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> set_active+RW重写 (n=%d/16)\n",
+                            fprintf(g_logfp, "[R225] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> RW重写 (n=%d/16)\n",
                                     (unsigned long)pg220, esr220, bi220.protection, n220);
                             fflush(g_logfp);
                         }
