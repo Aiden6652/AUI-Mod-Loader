@@ -48,7 +48,7 @@ MANIFEST="${MANIFEST:-$HOME/mono_ios_manifest.txt}"
 #   必须 bump 本号强制重编，否则旧 mono 静态库仍带 g_assert 崩。
 # [R222] 活跃窗口翻转：wx_block 加 set_active/flip_range，codeman reserve_align×2 +
 # freelist memset 注入 set_active。不 bump 会复用旧静态库白改。42 -> 43。
-CACHE_VERSION="${CACHE_VERSION:-44}"
+CACHE_VERSION="${CACHE_VERSION:-45}"
 # iOS JIT 总开关：1=放出 ARM64 JIT（pro 模式需要；standard 仍走 aot_only 不受影响）；
 # 设 0 回到标准 DISABLE_JIT 构建（standard 安全，不编 JIT）。CI 默认 1。
 MONO_IOS_JIT="${MONO_IOS_JIT:-1}"
@@ -607,6 +607,15 @@ if mm:
         'static int neb_wx_wd_started = 0;\n'
         'static long neb_wx_last_act_ms = 0;\n'
         'static int neb_wx_force_close_n = 0;\n'
+        '/* [R232-hotfix] neb_wx_wc 从 set_write 函数内 static 提升到文件作用域：\n'
+        '   R232 看门狗线程要读它判断卡窗，函数内 static 对看门狗不可见\n'
+        '   （CI 实证 use of undeclared identifier neb_wx_wc ×3）。语义不变。 */\n'
+        'static int neb_wx_wc = 0;  /* [Nebula iOS 第十九轮 2026-10-29] 引用计数：恢复上游\n'
+        '   enable/disable_write 的 level 语义。第八轮把 HAVE_PTHREAD_JIT_WRITE_PROTECT_NP\n'
+        '   强制 #undef 后，上游 TLS level 计数代码被编译掉；本 patch 又无条件每页翻转，\n'
+        '   嵌套编译（编译方法 -> 触发编译 helper）时内层 disable 提前翻 R-X，外层 emit\n'
+        '   写 R-X 页 -> 18 轮 str w9,[x19] SIGSEGV。现进程级计数：0->1 翻 RW，归零翻\n'
+        '   R-X(+icache)。runtime_init 单线程阶段安全（mprotect/APRR 翻转本就进程级）。 */\n'
         'static void neb_wx_touch (void);\n'
         'static void *neb_wx_watchdog_main (void *arg);\n'
         '/* [Nebula iOS] W^X 翻转（由 mono-codeman.c 的 enable/disable_write 调用）：\n'
@@ -614,12 +623,7 @@ if mm:
         '   writable=0 → 翻回 R-X + 刷 icache（rwed ∪ act 集合；回退模式全局翻回）。 */\n'
         'void\n'
         'nebula_mono_wx_set_write (int writable)\n'
-        '{\n'        '\tstatic int neb_wx_wc = 0;  /* [Nebula iOS 第十九轮 2026-10-29] 引用计数：恢复上游\n'
-        '\t   enable/disable_write 的 level 语义。第八轮把 HAVE_PTHREAD_JIT_WRITE_PROTECT_NP\n'
-        '\t   强制 #undef 后，上游 TLS level 计数代码被编译掉；本 patch 又无条件每页翻转，\n'
-        '\t   嵌套编译（编译方法 -> 触发编译 helper）时内层 disable 提前翻 R-X，外层 emit\n'
-        '\t   写 R-X 页 -> 18 轮 str w9,[x19] SIGSEGV。现进程级计数：0->1 翻 RW，归零翻\n'
-        '\t   R-X(+icache)。runtime_init 单线程阶段安全（mprotect/APRR 翻转本就进程级）。 */\n'
+        '{\n'
         '\tneb_wx_init ();\n'
         '\tpthread_mutex_lock (&neb_wx_mutex);\n'
         '\tneb_wx_touch ();   /* [R232] 任何 set_write 调用都算窗口活动 */\n'
