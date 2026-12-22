@@ -774,6 +774,29 @@ if command -v dotnet >/dev/null 2>&1; then
     echo "   [R219] ✗ 找不到 $D219_PROJ，拒绝产出" >&2; exit 1
   fi
 
+  # [R227] 0降级真修：根治 "Class System.Object does not inherit from a class registered in il2cpp"。
+  #   真机 R226(BUILD=4162c43)：R226 修好 R219 坏 IL 后 PatchAll 首次跑满 seq=339 ok=330
+  #   down=0、[R134-CLOSED] closedClass=NONZERO、0 取指 SIGBUS，但 LoadInternal 末步
+  #   sceneLoaded += 崩于 UnityAction`2.op_Implicit -> ConvertDelegate<UnityAction`2>
+  #   -> ClassInjector.RegisterTypeInIl2Cpp<Il2CppToMonoDelegateReference> 抛 ArgumentException。
+  #   反编译实证：RegisterTypeInIl2Cpp 沿 BaseType 递归到顶要求
+  #   Il2CppClassPointerStore::GetNativeClassPointer(System.Object) != Zero；R197 在
+  #   object.c class_init_full 层 SKIP 了 Il2CppSystem.Object/UnityEngine.Object cctor
+  #   （放行会拉出 R195 15/94/168 次活锁坏链），使 CPS<System.Object>.NativeClassPtr 恒 0。
+  #   修法：只改 Il2CppInterop.Runtime.dll 的 GetNativeClassPointer(Type)，对
+  #   type==typeof(System.Object) 加特判——遍历 IL2CPP.ourImagesMap 全部 image，
+  #   il2cpp_class_from_name(img,"System","Object") 取首个非 0 指针返回。不依赖 cctor /
+  #   NativeClassPtr 静态字段、不动 R197、不动模组 dll/IPA/PC 联机，非目标类型一字不动。
+  D227_PROJ="$ROOT/../../tools/patch_object_classptr/patch_object_classptr.csproj"
+  if [ -f "$D227_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+    echo "   [R227] System.Object 原生类指针直取（修 RegisterTypeInIl2Cpp 递归到顶 ArgumentException，幂等）..."
+    dotnet run --project "$D227_PROJ" -c Release -- \
+        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
+      { echo "   [R227] ✗ System.Object classptr 补丁失败/栈校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R227] ✗ 找不到 $D227_PROJ，拒绝产出" >&2; exit 1
+  fi
+
   # [R169] 0降级真修：根治 Il2CppException.BuildMessage 空指针 SIGSEGV（iOS/mono 跨版本/设备通用）。
   #   真机 R167 抓栈铁证 T0b=SIGSEGV，pc ldr x1,[x1] x1=0，cctor 末行 Il2CppInterop.Runtime.Il2CppException。
   #   BuildMessage 反编译实证：il2cpp_format_exception 拿到真实消息后，还 new Il2CppSystem.Exception +

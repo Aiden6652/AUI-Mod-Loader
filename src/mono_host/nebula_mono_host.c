@@ -4882,6 +4882,14 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R226] 根因:R219把brfalse.s分支目标retNull设成ldc.i4.0(已压1个int32),null分支stind.i4只弹&align与0,"
              "ret时栈上残留2个int32(应1个)->mono JIT编译trampoline失败。修法:分支目标改Nop(栈中立)+IL栈深度自检+坏wrapper自愈。"
              "0降级:只改interop dll,签名/EntryPoint/正常路径一字不动。");
+        hlog("[host][R227] ===== 修 LoadInternal 末步 Class System.Object does not inherit ArgumentException =====");
+        hlog("[host][R227] R226真机:PatchAll首次跑满seq=339 ok=330 down=0,[R134-CLOSED]=NONZERO,0取指SIGBUS;"
+             "但sceneLoaded+=崩于UnityAction`2.op_Implicit->ConvertDelegate->RegisterTypeInIl2Cpp<Il2CppToMonoDelegateReference>。");
+        hlog("[host][R227] 根因:RegisterTypeInIl2Cpp沿BaseType递归到顶要求GetNativeClassPointer(System.Object)!=0,"
+             "R197在object.c SKIP Il2CppSystem.Object/UnityEngine.Object cctor(放行会R195活锁)使CPS<System.Object>指针恒0。"
+             "修法:只改Il2CppInterop.Runtime.dll的GetNativeClassPointer,对System.Object遍历ourImagesMap直取il2cpp_class_from_name(img,System,Object)首个非0;"
+             "不动R197/模组dll/IPA/PC联机,非目标类型一字不动。验收:不再报Class System.Object does not inherit,"
+             "sceneLoaded注册完成进NOS大厅+音乐,持续PC原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
