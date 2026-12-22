@@ -4890,6 +4890,15 @@ static void *boot_thread_impl(void *arg) {
              "修法:只改Il2CppInterop.Runtime.dll的GetNativeClassPointer,对System.Object遍历ourImagesMap直取il2cpp_class_from_name(img,System,Object)首个非0;"
              "不动R197/模组dll/IPA/PC联机,非目标类型一字不动。验收:不再报Class System.Object does not inherit,"
              "sceneLoaded注册完成进NOS大厅+音乐,持续PC原生联机。");
+        hlog("[host][R228] ===== 修 R227 FieldAccessException: ourImagesMap 私有不可访问 -> PatchAll 全灭进原版 =====");
+        hlog("[host][R228] R227真机:game直接进原版,patch终值seq=0 ok=0 down=0;NebulaManualExecute 异常堆栈 "
+             "FieldAccessException: Field IL2CPP:ourImagesMap is inaccessible from Il2CppClassPointerStore:GetNativeClassPointer, "
+             "抛在 NebulaVersionCompat.Install 第一个hook,PatchAll全灭。");
+        hlog("[host][R228] 根因:ourImagesMap 元数据 Private|Static|InitOnly(Cecil核实原始dll);Cecil注入IL不做可见性检查,"
+             "但Mono JIT编译GetNativeClassPointer时严格校验ldsfld私有字段直接抛。il2cpp_class_from_name本身Public无需处理。");
+        hlog("[host][R228] 修法:补丁工具把ourImagesMap字段访问位Private->Public(保留Static|InitOnly,不动类型/值/初始化),"
+             "已打R227的包重跑工具自愈。0降级只改interop dll元数据一位,红线内。"
+             "验收:不再FieldAccessException,PatchAll seq>0,sceneLoaded注册完成进NOS大厅+音乐,持续PC原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

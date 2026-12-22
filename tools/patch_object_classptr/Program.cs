@@ -1,4 +1,20 @@
 // ============================================================================
+// R228: 修 R227 真机 FieldAccessException（ourImagesMap 私有不可访问）
+//
+// 真机 R227(BUILD=cce3076)：NebulaManualExecute 在 NebulaVersionCompat.Install()
+// -> HarmonySupport.TryResolve -> Il2CppType.From -> GetNativeClassPointer 抛
+//   System.FieldAccessException: Field `Il2CppInterop.Runtime.IL2CPP:ourImagesMap'
+//   is inaccessible from method
+//   `Il2CppInterop.Runtime.Il2CppClassPointerStore:GetNativeClassPointer(System.Type)'
+// PatchAll 全灭 seq=0 ok=0，游戏进原版。
+// 根因：Cecil 注入 IL 不做可见性检查，但 Mono JIT 编译 GetNativeClassPointer 时
+//   严格执行字段可见性校验；ourImagesMap 元数据为 Private|Static|InitOnly，
+//   从另一个类 ldsfld 必抛 FieldAccessException（il2cpp_class_from_name 本身 Public）。
+// 修法：仅把 IL2CPP.ourImagesMap 的字段访问位改成 Public，保留 Static|InitOnly，
+//   不动字段类型/值/初始化/其他任何成员；与 R227 注入幂等共存（先自愈可见性，
+//   再判是否已注入），R227 已打过的包重跑本工具即可自愈。0 降级，红线内。
+// ============================================================================
+//
 // R227: 修 "Class System.Object does not inherit from a class registered in il2cpp"
 //
 // 真机 R226(BUILD=4162c43)：R226 修好 R219 坏 IL 后，PatchAll 首次跑满
@@ -71,23 +87,44 @@ class Program
             asm.Dispose(); return 1;
         }
 
-        // 幂等：方法体内已有 "System"/"Object" 两个 ldstr + il2cpp_class_from_name 调用
-        bool injected = false;
-        foreach (var i in m.Body.Instructions)
-            if (i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Object") { injected = true; break; }
-        if (injected)
-        {
-            Console.WriteLine("[r227] 已注入（GetNativeClassPointer 含 System.Object 直取分支），跳过");
-            asm.Dispose(); return 0;
-        }
-
-        var imagesMap = null as FieldReference;
+        // [R228] 先自愈字段可见性：ourImagesMap 原为 Private|Static|InitOnly，
+        // Cecil 注入的 ldsfld 从 GetNativeClassPointer 访问会在 Mono JIT 编译期
+        // 抛 FieldAccessException。IsPublic 只改 FieldAccessMask，保留 Static|InitOnly。
+        var imagesMap = null as FieldDefinition;
         foreach (var f in il2cpp.Fields)
             if (f.Name == "ourImagesMap") { imagesMap = f; break; }
         if (imagesMap == null)
         {
             Console.Error.WriteLine("[r227] 找不到 IL2CPP.ourImagesMap");
             asm.Dispose(); return 1;
+        }
+        bool visFixed = !imagesMap.IsPublic;
+        imagesMap.IsPublic = true;
+        if (!imagesMap.IsPublic || !imagesMap.IsStatic)
+        {
+            Console.Error.WriteLine("[r228] ourImagesMap 可见性自愈失败");
+            asm.Dispose(); return 1;
+        }
+
+        // 幂等：方法体内已有 "System"/"Object" 两个 ldstr + il2cpp_class_from_name 调用
+        bool injected = false;
+        foreach (var i in m.Body.Instructions)
+            if (i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Object") { injected = true; break; }
+        if (injected)
+        {
+            Console.WriteLine(visFixed
+                ? "[r228] 已注入 System.Object 分支，但 ourImagesMap 原为 Private -> 已改 Public 自愈"
+                : "[r227] 已注入（GetNativeClassPointer 含 System.Object 直取分支），跳过");
+            if (visFixed)
+            {
+                string tmpId = path + ".r228tmp";
+                asm.Write(tmpId);
+                asm.Dispose();
+                File.Copy(tmpId, path, true);
+                File.Delete(tmpId);
+            }
+            else asm.Dispose();
+            return 0;
         }
         MethodDefinition fromName = null;
         foreach (var mm in il2cpp.Methods)
@@ -190,7 +227,9 @@ class Program
         asm.Dispose();
         File.Copy(tmp, path, true);
         File.Delete(tmp);
-        Console.WriteLine("[r227] 已注入 GetNativeClassPointer: System.Object -> 遍历 ourImagesMap 直取 il2cpp System.Object");
+        Console.WriteLine(visFixed
+            ? "[r228] 已注入 System.Object 分支 + ourImagesMap Private->Public（修 FieldAccessException）"
+            : "[r227] 已注入 GetNativeClassPointer: System.Object -> 遍历 ourImagesMap 直取 il2cpp System.Object");
         return 0;
     }
 

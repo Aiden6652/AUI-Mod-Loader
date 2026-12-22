@@ -787,6 +787,13 @@ if command -v dotnet >/dev/null 2>&1; then
   #   type==typeof(System.Object) 加特判——遍历 IL2CPP.ourImagesMap 全部 image，
   #   il2cpp_class_from_name(img,"System","Object") 取首个非 0 指针返回。不依赖 cctor /
   #   NativeClassPtr 静态字段、不动 R197、不动模组 dll/IPA/PC 联机，非目标类型一字不动。
+  #   [R228] R227 真机(BUILD=cce3076)直接进原版：patch 终值 seq=0 ok=0 down=0，
+  #   FieldAccessException: Field IL2CPP:ourImagesMap is inaccessible from
+  #   Il2CppClassPointerStore:GetNativeClassPointer，抛在 NebulaVersionCompat.Install
+  #   第一个 hook。根因=ourImagesMap 元数据 Private|Static|InitOnly（Cecil 核实原始 dll），
+  #   Cecil 注入 IL 不做可见性检查，但 Mono JIT 编译时严格校验 ldsfld 私有字段。
+  #   R228：工具内把 ourImagesMap 访问位 Private->Public（保留 Static|InitOnly，
+  #   不动类型/值/初始化），已打 R227 的包重跑即自愈。
   D227_PROJ="$ROOT/../../tools/patch_object_classptr/patch_object_classptr.csproj"
   if [ -f "$D227_PROJ" ] && [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
     echo "   [R227] System.Object 原生类指针直取（修 RegisterTypeInIl2Cpp 递归到顶 ArgumentException，幂等）..."
