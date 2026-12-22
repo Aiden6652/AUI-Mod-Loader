@@ -2687,9 +2687,14 @@ static int g_r220_counts[16];
 
 /* [R222] mono 侧活跃写窗口登记（实现在 mono-mmap.c wx_block，同 dylib 链接）：
    写 fault 兜底时把漏登记页补进活跃集合，disable_write 时统一翻回 R-X。
-   [R223] weak：桌面构建(build.sh 用 brew mono，无此符号)链接期不能断链；
-   iOS 构建(mono-mmap.c patch 注入实现)解析到真函数；桌面/未注入时为 NULL 走跳过分支。 */
+   [R224] weak_import：桌面构建(build.sh 用 brew mono，无此符号)链接期不能断链；
+   iOS 构建(mono-mmap.c patch 注入实现)解析到真函数；桌面/未注入时为 NULL 走跳过分支。
+   注意 Mach-O 上未定义外部符号必须用 weak_import（weak 只用于弱定义，仍报 undefined）。 */
+#if defined(__APPLE__)
+extern void nebula_mono_wx_set_active (void *ptr, unsigned int size) __attribute__((weak_import));
+#else
 extern void nebula_mono_wx_set_active (void *ptr, unsigned int size) __attribute__((weak));
+#endif
 
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
