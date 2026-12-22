@@ -2839,9 +2839,12 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
             }
             if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                if (n220 <= 512) {
-                    if (g_logfp && (n220 == 1 || n220 % 128 == 0)) {
-                        fprintf(g_logfp, "[R222] 取指fault spin 页=0x%lx pc=0x%lx prot=0x%x max=0x%x -> 等活跃窗口关闭重试 (n=%d/512)\n",
+                /* [R232] spin 上限 512->36000(≈3.6s)：与 mono 侧 R232 看门狗(卡窗>3s
+                   强制翻回R-X)对齐——spin 撑到看门狗出手即可恢复，绝不在窗口可被
+                   救回时转交 mono 崩进程。R231 真机曾 197 次 fault 卡 10s+。 */
+                if (n220 <= 36000) {
+                    if (g_logfp && (n220 == 1 || n220 % 4096 == 0)) {
+                        fprintf(g_logfp, "[R222] 取指fault spin 页=0x%lx pc=0x%lx prot=0x%x max=0x%x -> 等活跃窗口关闭/看门狗 (n=%d/36000)\n",
                                 (unsigned long)pg220, (unsigned long)pc220,
                                 bi220.protection, bi220.max_protection, n220);
                         fflush(g_logfp);
@@ -2851,7 +2854,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     return;   /* CPU 重试取指；窗口关闭后成功 */
                 }
                 if (g_logfp) {
-                    fprintf(g_logfp, "[R222] 页=0x%lx 取指spin超限(%d)≈51ms, 疑似窗口未关闭, 转交mono\n",
+                    fprintf(g_logfp, "[R222] 页=0x%lx 取指spin超限(%d)≈3.6s, 看门狗也没救回, 转交mono\n",
                             (unsigned long)pg220, n220);
                     fflush(g_logfp);
                 }
@@ -2867,21 +2870,24 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 if (is_write && !(bi220.protection & VM_PROT_WRITE) &&
                     (bi220.protection & VM_PROT_EXECUTE)) {
                     int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                    if (n220 <= 16) {
+                    /* [R232] 上限 16->256：mono 看门狗强制翻回 R-X 后，写线程的后续
+                       写全部走本放行路径（每页一次翻 RW 后同页不再 fault，但多次
+                       强关 x 多页需要余量）。野指针写风暴仍会被 256 上限拦下。 */
+                    if (n220 <= 256) {
                         /* [R225] 兜底：漏登记的写路径 —— 直接翻 RW + return 让写继续。
                            不再调 mono 内部 set_active（跨模块符号导致桌面 CI 断链；
                            该页若属 codeman 分配本就在 act 集合，disable_write 会翻回 R-X）。 */
                         vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
                                    VM_PROT_READ | VM_PROT_WRITE);
-                        if (g_logfp) {
-                            fprintf(g_logfp, "[R225] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> RW重写 (n=%d/16)\n",
+                        if (g_logfp && (n220 == 1 || n220 % 32 == 0)) {
+                            fprintf(g_logfp, "[R225] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> RW重写 (n=%d/256)\n",
                                     (unsigned long)pg220, esr220, bi220.protection, n220);
                             fflush(g_logfp);
                         }
                         return;
                     }
                     if (g_logfp) {
-                        fprintf(g_logfp, "[R222] 页=0x%lx 写fault超限(%d/16)疑似野指针写, 转交mono\n",
+                        fprintf(g_logfp, "[R222] 页=0x%lx 写fault超限(%d/256)疑似野指针写, 转交mono\n",
                                 (unsigned long)pg220, n220);
                         fflush(g_logfp);
                     }
@@ -4909,6 +4915,17 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R231] 修法:检3末尾补无条件br orig,未命中全回原体;新增结构断言5项(贯穿边/跳转目标/入口守护)+运行时探针自测"
              "(非特判类型实调GetNativeClassPointer,进helper必NRE即FAIL)。三路+探针全过。"
              "验收:Registered mono type BridgeRunner重现,AudioBridge auto-runner installed,Nebula继续加载进大厅。");
+        hlog("[host][R232] ===== 修 R231 真机取指 SIGBUS spin 死锁: W^X 窗口页隔离 + 看门狗 =====");
+        hlog("[host][R232] R231真机:特判贯穿修复生效,Registered mono type BridgeRunner/auto-runner installed 回归,"
+             "NebulaLoader 首次开始加载(插件 AutoSave/ServerScroll/GamePatch 过,AudioBridge 过),Nebula PatchAll seq=299 ok=292(88%);"
+             "但随后取指 SIGBUS spin 死锁:页 0x33355c000 停留 RW >=10s,197 次同 pc fault(页内既有跳板又有 JIT 序言),冻住。");
+        hlog("[host][R232] 根因=写窗口页与已发布代码同 16KB 页:enable_write 翻 RW 时,正在执行该页代码的线程取指 fault 进 spin;"
+             "若写线程又在等执行线程(锁/GC 停世界),窗口永不关闭,双向等待死锁。R226 seq=339 跑满是负载轻, heavier JIT 并发即炸。");
+        hlog("[host][R232] 修法1(页隔离,根治):mono-codeman.c reserve_align 主路径把分配推挤到下一 16KB 页边界,"
+             "窗口页全是处女页,翻 RW 永不打断执行线程;仅当首页含发布代码且 chunk 空间够才推,freelist 复用指针不推。"
+             "修法2(看门狗,兜底):mono-mmap.c 线程每 300ms 检查,wc>0 且卡窗>3s 强制翻回 R-X+清窗口状态,spin 线程恢复;"
+             "host spin 上限 512->36000(3.6s)与看门狗对齐,case-3 写放行 16->256/页兜看门狗强关后的写路径。"
+             "验收:Nebula PatchAll 跑过 88% 不冻,继续到大厅;看门狗触发行 [R232] watchdog 出现即证据链完整。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

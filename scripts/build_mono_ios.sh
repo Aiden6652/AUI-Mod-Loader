@@ -48,7 +48,7 @@ MANIFEST="${MANIFEST:-$HOME/mono_ios_manifest.txt}"
 #   必须 bump 本号强制重编，否则旧 mono 静态库仍带 g_assert 崩。
 # [R222] 活跃窗口翻转：wx_block 加 set_active/flip_range，codeman reserve_align×2 +
 # freelist memset 注入 set_active。不 bump 会复用旧静态库白改。42 -> 43。
-CACHE_VERSION="${CACHE_VERSION:-43}"
+CACHE_VERSION="${CACHE_VERSION:-44}"
 # iOS JIT 总开关：1=放出 ARM64 JIT（pro 模式需要；standard 仍走 aot_only 不受影响）；
 # 设 0 回到标准 DISABLE_JIT 构建（standard 安全，不编 JIT）。CI 默认 1。
 MONO_IOS_JIT="${MONO_IOS_JIT:-1}"
@@ -296,6 +296,7 @@ if os.path.exists(cm):
              '#if defined(__APPLE__)\n'
              '/* [R222] 活跃写窗口：见 mono-mmap.c nebula_mono_wx_set_active 实现 */\n'
              'extern void nebula_mono_wx_set_active (void *ptr, unsigned int size);\n'
+             'extern void nebula_memnote (const char *msg);\n'
              '#endif\n')
     _incs2 = list(_re.finditer(r'(?m)^#\s*include\b.*$', n2))
     if _incs2:
@@ -303,11 +304,33 @@ if os.path.exists(cm):
         n2 = n2[:_end2] + decl2 + n2[_end2:]
     else:
         n2 = decl2 + n2
-    # 两处 return ptr（代码完全一致）都在 reserve_align 内；set_active 后返回。
+    # 主路径 return ptr（1-tab 缩进，reserve_align 末尾）加推挤；freelist 路径（3-tab）
+    # 是固定复用指针不推挤（推了破坏 freelist 不变量），只由 pat_mem 的 set_active 兜底。
     pat_ret = ('\tptr = (void*)((((uintptr_t)chunk->data + align_mask) & ~(uintptr_t)align_mask) + chunk->pos);\n'
                '\tchunk->pos = GPTRDIFF_TO_INT (((char*)ptr - chunk->data) + size);\n'
                '\treturn ptr;')
     rep_ret = ('\tptr = (void*)((((uintptr_t)chunk->data + align_mask) & ~(uintptr_t)align_mask) + chunk->pos);\n'
+               '#if defined(__APPLE__)\n'
+               '\t{ /* [R232] 窗口页隔离：发布代码是 chunk 前缀 [data, data+pos)，窗口若与\n'
+               '\t   已发布代码同 16KB 页，enable_write 翻 RW 时执行线程取指必 fault——\n'
+               '\t   R231 真机页 0x33355c000 卡 RW ≥10s 死锁铁证（页内既有跳板又有 JIT\n'
+               '\t   序言，spin 线程与写窗口线程互等）。推挤到下一页边界后窗口页全是\n'
+               '\t   处女页，翻 RW 永不打断执行线程。仅当首页含发布代码且空间够才推。 */\n'
+               '\t\tstatic long neb_ps232 = 0;\n'
+               '\t\tif (!neb_ps232) { neb_ps232 = sysconf (_SC_PAGESIZE); if (neb_ps232 <= 0) neb_ps232 = 16384; }\n'
+               '\t\tuintptr_t neb_pub_end = (uintptr_t)chunk->data + (uintptr_t)chunk->pos;\n'
+               '\t\tuintptr_t neb_pg0 = (uintptr_t)ptr & ~((uintptr_t)neb_ps232 - 1);\n'
+               '\t\tif (neb_pg0 < neb_pub_end) {\n'
+               '\t\t\tuintptr_t neb_npg = neb_pg0 + (uintptr_t)neb_ps232;\n'
+               '\t\t\tif ((uintptr_t)neb_npg + (uintptr_t)size <= (uintptr_t)chunk->data + (uintptr_t)chunk->size) {\n'
+               '\t\t\t\tptr = (void *)neb_npg;\n'
+               '\t\t\t\t{ static int neb_pad_c = 0; if ((++neb_pad_c & 63) == 1) nebula_memnote ("[R232] 窗口页隔离: 已推挤到下一页边界(每64记1)"); }\n'
+               '\t\t\t} else {\n'
+               '\t\t\t\tnebula_memnote ("[R232] 窗口页隔离: chunk 空间不足放弃推挤(靠handler spin兜底)");\n'
+               '\t\t\t}\n'
+               '\t\t}\n'
+               '\t}\n'
+               '#endif\n'
                '\tchunk->pos = GPTRDIFF_TO_INT (((char*)ptr - chunk->data) + size);\n'
                '#if defined(__APPLE__)\n'
                '\tnebula_mono_wx_set_active (ptr, size);   /* [R222] 记录活跃写窗口 */\n'
@@ -328,8 +351,8 @@ if os.path.exists(cm):
     if n3 != n2:
         open(cm, 'w', encoding='utf-8').write(n3)
         print("    mono-codeman.c: 翻转注入(enable/disable) + [R222] set_active(ret=%d,memset=%d) 注入" % (n_ret, n_mem))
-        if n_ret != 2 or n_mem != 1:
-            print("    !! [R222] set_active 命中数异常: ret=%d (期望2) memset=%d (期望1)" % (n_ret, n_mem), file=sys.stderr)
+        if n_ret != 1 or n_mem != 1:
+            print("    !! [R222] set_active 命中数异常: ret=%d (期望1,主路径) memset=%d (期望1,freelist)" % (n_ret, n_mem), file=sys.stderr)
     else:
         print("    !! mono-codeman.c 未匹配到翻转函数（mono 版本可能已改结构）", file=sys.stderr)
 else:
@@ -579,13 +602,19 @@ if mm:
         '\treturn mr;\n'
         '}\n'
         '\n'
+        '/* [R232] 看门狗前置声明（实现在 nebula_memnote 前） */\n'
+        'static pthread_t neb_wx_wdtid;\n'
+        'static int neb_wx_wd_started = 0;\n'
+        'static long neb_wx_last_act_ms = 0;\n'
+        'static int neb_wx_force_close_n = 0;\n'
+        'static void neb_wx_touch (void);\n'
+        'static void *neb_wx_watchdog_main (void *arg);\n'
         '/* [Nebula iOS] W^X 翻转（由 mono-codeman.c 的 enable/disable_write 调用）：\n'
         '   writable=1 → [R222] 只翻活跃窗口页为 RW（mono 写代码）；窗口空/溢出回退全局翻；\n'
         '   writable=0 → 翻回 R-X + 刷 icache（rwed ∪ act 集合；回退模式全局翻回）。 */\n'
         'void\n'
         'nebula_mono_wx_set_write (int writable)\n'
-        '{\n'
-        '\tstatic int neb_wx_wc = 0;  /* [Nebula iOS 第十九轮 2026-10-29] 引用计数：恢复上游\n'
+        '{\n'        '\tstatic int neb_wx_wc = 0;  /* [Nebula iOS 第十九轮 2026-10-29] 引用计数：恢复上游\n'
         '\t   enable/disable_write 的 level 语义。第八轮把 HAVE_PTHREAD_JIT_WRITE_PROTECT_NP\n'
         '\t   强制 #undef 后，上游 TLS level 计数代码被编译掉；本 patch 又无条件每页翻转，\n'
         '\t   嵌套编译（编译方法 -> 触发编译 helper）时内层 disable 提前翻 R-X，外层 emit\n'
@@ -593,6 +622,8 @@ if mm:
         '\t   R-X(+icache)。runtime_init 单线程阶段安全（mprotect/APRR 翻转本就进程级）。 */\n'
         '\tneb_wx_init ();\n'
         '\tpthread_mutex_lock (&neb_wx_mutex);\n'
+        '\tneb_wx_touch ();   /* [R232] 任何 set_write 调用都算窗口活动 */\n'
+        '\tif (!neb_wx_wd_started) { neb_wx_wd_started = 1; if (pthread_create (&neb_wx_wdtid, NULL, neb_wx_watchdog_main, NULL) != 0) neb_wx_wd_started = 0; }\n'
         '\tneb_wx_log ("set_write(%d) enter, n=%d wc=%d act=%d ovf=%d dbg=%d toggle=%s", writable, neb_wx_nregions, neb_wx_wc, neb_wx_act_n, neb_wx_act_overflow, neb_wx_debugger, neb_jit_toggle ? "y" : "n");\n'
         '\t/* [真机 2026-10-26 定案] 废除 no-flip 分支：执行 rw- 页 = codesigning monitor\n'
         '\t   秒杀（16 轮 set_write 只是写代码没真执行，真正执行即崩）。host 冒烟已实证\n'
@@ -649,6 +680,56 @@ if mm:
         '\t}\n'
         '\tneb_wx_log ("set_write(%d) done wc=%d rwed=%d act=%d", writable, neb_wx_wc, neb_wx_rwed_n, neb_wx_act_n);\n'
         '\tpthread_mutex_unlock (&neb_wx_mutex);\n'
+        '}\n'
+        '\n'
+        '/* [R232] 窗口看门狗：enable/disable_write 不配对（编译中途异常、线程互等）\n'
+        '   会让 wc>0 永不归零，窗口页停留 RW -> 执行线程取指 fault spin 永锁\n'
+        '   （R231 真机：页 0x33355c000 停留 RW ≥10s，197 次同 pc fault 冻死）。\n'
+        '   每 300ms 检查：wc>0 且距上次 set_write 活动 >3s -> 强制翻回 R-X + 清零\n'
+        '   窗口状态，spin 线程恢复；写线程后续写由 host case-3 放行兜住(256/页)。\n'
+        '   纯 mono 侧自包含，无跨模块符号。 */\n'
+        'static double neb_wx_now_ms (void)\n'
+        '{\n'
+        '\tstruct timespec ts;\n'
+        '\tclock_gettime (CLOCK_MONOTONIC, &ts);\n'
+        '\treturn ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;\n'
+        '}\n'
+        '\n'
+        'static void neb_wx_touch (void)\n'
+        '{\n'
+        '\tneb_wx_last_act_ms = (long) neb_wx_now_ms ();\n'
+        '}\n'
+        '\n'
+        'static void *\n'
+        'neb_wx_watchdog_main (void *arg)\n'
+        '{\n'
+        '\t(void)arg;\n'
+        '\tfor (;;) {\n'
+        '\t\tusleep (300000);\n'
+        '\t\tpthread_mutex_lock (&neb_wx_mutex);\n'
+        '\t\tif (neb_wx_wc > 0 && (long) neb_wx_now_ms () - neb_wx_last_act_ms > 3000) {\n'
+        '\t\t\tneb_wx_log ("[R232] watchdog: wc=%d 卡窗>3s(rwed=%d act=%d) -> 强制翻回R-X (第%d次)", neb_wx_wc, neb_wx_rwed_n, neb_wx_act_n, ++neb_wx_force_close_n);\n'
+        '\t\t\tif (neb_wx_rwed_n > 0) {\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_rwed_n; i++)\n'
+        '\t\t\t\t\tneb_wx_flip_range (neb_wx_rwed_addr [i], neb_wx_rwed_len [i], 0);\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_act_n; i++)\n'
+        '\t\t\t\t\tneb_wx_flip_range (neb_wx_act_addr [i], neb_wx_act_len [i], 0);\n'
+        '\t\t\t} else {\n'
+        '\t\t\t\tfor (int i = 0; i < neb_wx_nregions; i++) {\n'
+        '\t\t\t\t\tif (!neb_wx_regions [i].active) continue;\n'
+        '\t\t\t\t\tif (mprotect (neb_wx_regions [i].addr, neb_wx_regions [i].len, PROT_READ | PROT_EXEC) == 0)\n'
+        '\t\t\t\t\t\tsys_icache_invalidate (neb_wx_regions [i].addr, neb_wx_regions [i].len);\n'
+        '\t\t\t\t}\n'
+        '\t\t\t}\n'
+        '\t\t\tneb_wx_wc = 0;\n'
+        '\t\t\tneb_wx_rwed_n = 0;\n'
+        '\t\t\tneb_wx_act_n = 0;\n'
+        '\t\t\tneb_wx_act_overflow = 0;\n'
+        '\t\t\tneb_wx_touch ();\n'
+        '\t\t}\n'
+        '\t\tpthread_mutex_unlock (&neb_wx_mutex);\n'
+        '\t}\n'
+        '\treturn NULL;\n'
         '}\n'
         '\n'
         '/* [Nebula iOS] 给其它翻译单元留的日志口（如 mono-threads-posix.c 的屏障退化）：\n'
