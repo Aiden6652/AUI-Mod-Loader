@@ -982,6 +982,29 @@ else
   echo "   [R233] ✗ 缺 dotnet 或 prebuilt-interop 目录，拒绝产出" >&2; exit 1
 fi
 
+# [R235] 零行为改变·纯诊断插桩：钉死 ConvertDelegate<UnityAction`2> 的 NRE 具体环节。
+#   R234 真机铁证：PatchAll 跑满 seq=339 ok=328 down=0、[R134-CLOSED]=NONZERO、
+#   Registered mono type Il2CppToMonoDelegateReference 成功，但 LoadInternal 的
+#   sceneLoaded += 仍崩 NRE 于 DelegateSupport.ConvertDelegate[UnityAction`2]。
+#   R233 产物全量复核 GetIl2CppMethodByToken 调用残留=0，故 null 不是 token 漏改，
+#   而在 il2cpp_class_get_type -> internal_from_handle -> GetMethod("Invoke") ->
+#   GetParameters() 链的具体一环。本工具在 7 处插入【栈中立、不调 ToString】的
+#   Console.WriteLine([R235-DIAG] ...=NULL/NONNULL/指针值)，IL 栈深度自检通过才写回，
+#   不改任何参数/返回值/分支/调用顺序，纯取证，下一版据此精确真修。幂等。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D235_PROJ="$ROOT/../../tools/patch_convertdelegate_diag/patch_convertdelegate_diag.csproj"
+  if [ -f "$D235_PROJ" ]; then
+    echo "   [R235] ConvertDelegate 7 处栈中立诊断插桩（纯取证·0行为改变·幂等）..."
+    dotnet run --project "$D235_PROJ" -c Release -- "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
+      { echo "   [R235] ✗ 诊断插桩失败/栈校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R235] ✗ 找不到 $D235_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R235] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]

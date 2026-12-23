@@ -5000,6 +5000,16 @@ static void *boot_thread_impl(void *arg) {
              "0降级:只改host.c与mono源码patch,不碰IPA/模组dll/PC联机。");
         hlog("[host][R234] 验收:不再出现14万行重复fault与3.6s spin拖死;若仍崩必见[R234]栈页取指与精简真栈,"
              "据此定位野函数指针来源;PatchAll保持seq>=299,进NOS大厅+音乐,PC原生联机保留。");
+        hlog("[host][R235] ===== R234真机复盘 + ConvertDelegate NRE 7处栈中立诊断插桩(0行为改变) =====");
+        hlog("[host][R235] 纠正R234 banner的误判:R233那次PatchAll停在seq=299未到sceneLoaded注册,故未见NRE;"
+             "R234真机PatchAll跑满seq=339 ok=328 down=0、[R134-CLOSED]=NONZERO、"
+             "Registered mono type Il2CppToMonoDelegateReference成功,但LoadInternal的sceneLoaded+=仍崩"
+             "NRE at DelegateSupport.ConvertDelegate[UnityAction`2] <- UnityAction`2.op_Implicit。"
+             "R233产物全量复核GetIl2CppMethodByToken调用残留=0(135 dll全按名解析),故null非token漏改。");
+        hlog("[host][R235] 取证:在Il2CppInterop.Runtime.dll的ConvertDelegate注入7处栈中立Console.WriteLine"
+             "([R235-DIAG] classPtr / il2cppTypeHandle / typeFromHandle / getMethodInvoke / getParameters / "
+             "trampoline / il2cppDelegate),不调ToString、不改参数/返回值/分支/调用顺序,IL栈深度自检通过才写回。"
+             "验收:boot出现本banner,日志出现7行[R235-DIAG]精确标出NULL环节,下一版据此真修;0降级不碰IPA/模组dll/PC联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

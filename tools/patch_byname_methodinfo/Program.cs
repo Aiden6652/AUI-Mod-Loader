@@ -272,7 +272,19 @@ class Program
             case "ldobj": case "ldind.i1": case "ldind.u1": case "ldind.i2": case "ldind.u2":
             case "ldind.i4": case "ldind.u4": case "ldind.i8": case "ldind.r4": case "ldind.r8":
             case "ldind.ref": case "ldlen": return 0;   // 已在 ld 前缀里算过？保守 0
+            case "newarr": return 0;                    // 弹 count 压 array
+            case "localloc": return 0;                  // 弹 size 压 ptr
+            case "stelem": case "stelem.i": case "stelem.i1": case "stelem.i2":
+            case "stelem.i4": case "stelem.i8": case "stelem.r4": case "stelem.r8":
+            case "stelem.ref": return -3;               // 弹 array/index/value
+            case "ldelem": case "ldelem.i": case "ldelem.i1": case "ldelem.i2":
+            case "ldelem.i4": case "ldelem.i8": case "ldelem.r4": case "ldelem.r8":
+            case "ldelem.ref": return -1;               // 弹 array/index 压 value
         }
+        if (n.StartsWith("conv.") || n == "neg" || n == "not" ||
+            n == "box" || n == "unbox" || n == "unbox.any" ||
+            n == "isinst" || n == "castclass") return 0;
+        if (n == "throw") return -1;
         if (n.StartsWith("ldc.")) return 1;
         if (n.StartsWith("ldarg") || n.StartsWith("ldloc")) return 1;
         if (n.StartsWith("starg") || n.StartsWith("stloc")) return -1;
