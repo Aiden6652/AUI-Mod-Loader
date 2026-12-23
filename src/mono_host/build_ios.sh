@@ -1005,6 +1005,36 @@ else
   echo "   [R235] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R237] 零行为改变·纯诊断插桩：PC端对照后钉死 getMethodInvoke=NULL 归属。
+#   R236 真机[R235-DIAG]铁证:classPtr/il2cppTypeHandle/typeFromHandle 全 NONNULL,
+#   唯 getMethodInvoke=NULL -> GetParameters() NRE。PC端(nos3.8+P17v3.6.4)对照:
+#   ConvertDelegate / Type.GetMethod(string) / GetIl2CppMethodByToken 方法体三端一字不差;
+#   唯一差异 = Il2CppSystem.Type::.cctor 里 GetMethod(string) 的 native 指针来源
+#     PC  = GetIl2CppMethodByToken(CPS<Type>.NativeClassPtr, 100666245)
+#     iOS = il2cpp_class_get_method_from_name(CPS<Type>.NativeClassPtr,"GetMethod",1) [R233]
+#   本工具插 4 处栈中立打点[R237-DIAG]:System.Type.NativeClassPtr、
+#   Type.GetMethod(string) nativePtr、UnityAction2.NativeClassPtr+类名、
+#   ConvertDelegate.classPtr+类名。NULL 分支/NONNULL 分支均保持原栈顶 IntPtr 不变，
+#   不调 Il2Cpp 对象 ToString、不改任何参数/返回值/分支/调用顺序。幂等+原子写回。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ] && \
+   [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ] && \
+   [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ]; then
+  D237_PROJ="$ROOT/../../tools/patch_diag_r237/patch_diag_r237.csproj"
+  if [ -f "$D237_PROJ" ]; then
+    echo "   [R237] PC对照后4处栈中立诊断插桩（纯取证·0行为改变·幂等）..."
+    dotnet run --project "$D237_PROJ" -c Release -- \
+      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" \
+      "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" \
+      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" || \
+      { echo "   [R237] ✗ 诊断插桩失败，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R237] ✗ 找不到 $D237_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R237] ✗ 缺 dotnet 或目标 dll，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]
