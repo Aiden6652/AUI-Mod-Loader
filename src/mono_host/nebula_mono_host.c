@@ -4926,6 +4926,20 @@ static void *boot_thread_impl(void *arg) {
              "修法2(看门狗,兜底):mono-mmap.c 线程每 300ms 检查,wc>0 且卡窗>3s 强制翻回 R-X+清窗口状态,spin 线程恢复;"
              "host spin 上限 512->36000(3.6s)与看门狗对齐,case-3 写放行 16->256/页兜看门狗强关后的写路径。"
              "验收:Nebula PatchAll 跑过 88% 不冻,继续到大厅;看门狗触发行 [R232] watchdog 出现即证据链完整。");
+        hlog("[host][R233] ===== R232 真机复盘: W^X 死锁已灭 + PatchAll 跑满 seq=339 ok=330, 拦在 ConvertDelegate NRE =====");
+        hlog("[host][R233] R232真机:Nebula PatchAll 首次跑满 seq=339 ok=330 down=0(88%死锁消失,看门狗0触发),插件全过"
+             ",BridgeRunner注册+auto-runner OK;但 NebulaLoader 加载 NOS 崩 ConvertDelegate<UnityAction`2> NRE"
+             "(sceneLoaded += 一步),随后 Time.get_time 在 native->managed trampoline NRE。");
+        hlog("[host][R233] 根因=R123/R125/R131 同族系统性暴露:预生成 interop 全部 cctor 用 GetIl2CppMethodByToken"
+             "(class,<烤死token>) 解析 NativeMethodInfoPtr_*,token 在 iOS GameAssembly 错位 -> 假桩/0 ->"
+             "runtime_invoke 被 R123/R125 守卫降级 null -> 所有走 runtime_invoke 的 interop 方法"
+             "(internal_from_handle/GetMethod/GetParameters/Time.get_time/...)全 null -> 下游 NRE。");
+        hlog("[host][R233] 修法(系统性根治):全部 interop dll cctor 的 ByToken 调用改写为按名解析"
+             "il2cpp_class_get_method_from_name(class,\"名\",参数个数);名字/参数个数取自紧随 stsfld 字段被"
+             "同类型哪个方法读取(纯元数据不烤值),无读者时字段名反解兜底。本地全量:122,649 处全处理"
+             "(元数据121,120+反解1,523,try/catch桩类跳过6,751),幂等,抽查 internal_from_handle/get_time 接线正确;"
+             "找不到返回0与现状同坏度绝不更差,R123/R125守卫保留兜底,R127/R131正交共存。"
+             "验收:不再 ConvertDelegate/Time.get_time NRE,sceneLoaded += 成功进 NOS 大厅+音乐,持续PC原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

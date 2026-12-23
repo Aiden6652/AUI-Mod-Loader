@@ -948,6 +948,40 @@ else
   echo "   [R150] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法注入 Version 兼容 patch，拒绝产出" >&2; exit 1
 fi
 
+# [R233] 系统性根治预生成 interop 烤死 token 错位（0降级·跨 AU 版本/设备/iOS·幂等）。
+#   真机 R232(BUILD=dabf1c6) 铁证：W^X 死锁已修、PatchAll seq=339 ok=330 跑满后，
+#     NebulaLoader 加载 NOS 仍崩 ConvertDelegate<UnityAction`2> NRE，随后 Time.get_time
+#     在 native->managed trampoline 里 NRE。R123/R125/R131 同族的系统性暴露：
+#     预生成 interop 全部 cctor 用 GetIl2CppMethodByToken(class,<烤死 token>) 解析
+#     NativeMethodInfoPtr_*，token 在 iOS GameAssembly 错位 -> 假桩/0 ->
+#     runtime_invoke 被 R123/R125 守卫降级返回 null -> 所有走 runtime_invoke 的
+#     interop 方法（internal_from_handle/GetMethod/GetParameters/Time.get_time/...）全 null。
+#   修法：全部 interop dll 的 cctor 里 ByToken 调用改写为按名解析
+#     il2cpp_class_get_method_from_name(class,"名",参数个数)：
+#     名字/参数个数来自紧随的 stsfld NativeMethodInfoPtr_<名>_ 字段被同类型哪个方法读取
+#     （纯元数据，不烤值），无读者时字段名反解兜底。名字+个数在所有 AU 版本不变。
+#     R127(internal_from_handle 直取)/R131(两方法按名) 与本工具正交共存（幂等）。
+#     找不到返回 0 与现状同坏度绝不更差；R123/R125 守卫保留兜底。
+#   目标：prebuilt-interop/*.dll 全量（blob 打包前 patch，指纹随内容变化→设备自动重释放）。
+#   本地全量验证：122,649 处 ByToken 全处理（元数据 121,120 + 字段名反解 1,523，
+#     try/catch 桩类跳过 6,751），幂等，抽查 internal_from_handle/get_time 接线正确。
+if command -v dotnet >/dev/null 2>&1 && [ -d "$ROOT/prebuilt-interop" ]; then
+  D233_PROJ="$ROOT/../../tools/patch_byname_methodinfo/patch_byname_methodinfo.csproj"
+  R233_DLLS=""
+  for d in "$ROOT"/prebuilt-interop/*.dll; do
+    [ -f "$d" ] && R233_DLLS="$R233_DLLS $d"
+  done
+  if [ -f "$D233_PROJ" ] && [ -n "$R233_DLLS" ]; then
+    echo "   [R233] interop 全量 ByToken->按名 系统性根治（修 ConvertDelegate/Time.get_time NRE 族，幂等）..."
+    dotnet run --project "$D233_PROJ" -c Release -- $R233_DLLS || \
+      { echo "   [R233] ✗ ByToken 按名改写失败/自检不过，拒绝产出会进原版的包" >&2; exit 1; }
+  else
+    echo "   [R233] ✗ 找不到 $D233_PROJ 或 prebuilt-interop dll，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R233] ✗ 缺 dotnet 或 prebuilt-interop 目录，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]
