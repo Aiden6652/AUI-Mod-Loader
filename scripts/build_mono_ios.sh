@@ -48,7 +48,7 @@ MANIFEST="${MANIFEST:-$HOME/mono_ios_manifest.txt}"
 #   必须 bump 本号强制重编，否则旧 mono 静态库仍带 g_assert 崩。
 # [R222] 活跃窗口翻转：wx_block 加 set_active/flip_range，codeman reserve_align×2 +
 # freelist memset 注入 set_active。不 bump 会复用旧静态库白改。42 -> 43。
-CACHE_VERSION="${CACHE_VERSION:-45}"
+CACHE_VERSION="${CACHE_VERSION:-46}"
 # iOS JIT 总开关：1=放出 ARM64 JIT（pro 模式需要；standard 仍走 aot_only 不受影响）；
 # 设 0 回到标准 DISABLE_JIT 构建（standard 安全，不编 JIT）。CI 默认 1。
 MONO_IOS_JIT="${MONO_IOS_JIT:-1}"
@@ -258,6 +258,7 @@ if os.path.exists(cm):
              '\t   pthread_jit_write_protect_np 全局 APRR 翻转（HAVE_... 守卫，iOS 14+\n'
              '\t   直连，dyld 从 libSystem 绑定）——不再 return 短路，恢复上游翻转。 */\n'
              '\tnebula_mono_wx_set_write (1);\n'
+             '\tneb_cd_epoch ++;   /* [R234] 每个 enable_write 窗口递增：窗口页隔离每轮最多推挤一次 */\n'
              '#endif\n')
     probe_off = ('#if defined(__APPLE__)\n'
                 '\t/* [Nebula iOS] 双保险：① 每页 mprotect 翻 R-X + 刷 icache；\n'
@@ -297,6 +298,9 @@ if os.path.exists(cm):
              '/* [R222] 活跃写窗口：见 mono-mmap.c nebula_mono_wx_set_active 实现 */\n'
              'extern void nebula_mono_wx_set_active (void *ptr, unsigned int size);\n'
              'extern void nebula_memnote (const char *msg);\n'
+             '/* [R234] 窗口轮次计数：每轮 enable_write 递增，reserve_align 每轮最多推挤一次，\n'
+             '   修 R232 每次分配都推 16KB 导致 1MB chunk 仅 64 次即耗尽回退老路的 bug。 */\n'
+             'static unsigned neb_cd_epoch = 0;\n'
              '#endif\n')
     _incs2 = list(_re.finditer(r'(?m)^#\s*include\b.*$', n2))
     if _incs2:
@@ -317,16 +321,22 @@ if os.path.exists(cm):
                '\t   序言，spin 线程与写窗口线程互等）。推挤到下一页边界后窗口页全是\n'
                '\t   处女页，翻 RW 永不打断执行线程。仅当首页含发布代码且空间够才推。 */\n'
                '\t\tstatic long neb_ps232 = 0;\n'
+               '\t\tstatic unsigned neb_iso_epoch = 0;\n'
                '\t\tif (!neb_ps232) { neb_ps232 = sysconf (_SC_PAGESIZE); if (neb_ps232 <= 0) neb_ps232 = 16384; }\n'
                '\t\tuintptr_t neb_pub_end = (uintptr_t)chunk->data + (uintptr_t)chunk->pos;\n'
                '\t\tuintptr_t neb_pg0 = (uintptr_t)ptr & ~((uintptr_t)neb_ps232 - 1);\n'
-               '\t\tif (neb_pg0 < neb_pub_end) {\n'
+               '\t\t/* [R234] 每轮编译窗口最多推挤一次：R232 原判据 neb_pg0 < neb_pub_end\n'
+               '\t\t   在推挤后依然成立（新 pub_end = 新页 + size > 新页），导致每次\n'
+               '\t\t   reserve_align 都推 16KB，1MB chunk 仅 64 次分配即耗尽并回退老路。\n'
+               '\t\t   同一窗口内的连续分配都落在推挤出的处女页，无需重复推。 */\n'
+               '\t\tif (neb_pg0 < neb_pub_end && neb_cd_epoch != neb_iso_epoch) {\n'
+               '\t\t\tneb_iso_epoch = neb_cd_epoch;\n'
                '\t\t\tuintptr_t neb_npg = neb_pg0 + (uintptr_t)neb_ps232;\n'
                '\t\t\tif ((uintptr_t)neb_npg + (uintptr_t)size <= (uintptr_t)chunk->data + (uintptr_t)chunk->size) {\n'
                '\t\t\t\tptr = (void *)neb_npg;\n'
-               '\t\t\t\t{ static int neb_pad_c = 0; if ((++neb_pad_c & 63) == 1) nebula_memnote ("[R232] 窗口页隔离: 已推挤到下一页边界(每64记1)"); }\n'
+               '\t\t\t\t{ static int neb_pad_c = 0; if ((++neb_pad_c & 63) == 1) nebula_memnote ("[R234] 窗口页隔离: 已推挤到下一页边界(每轮1次,每64记1)"); }\n'
                '\t\t\t} else {\n'
-               '\t\t\t\tnebula_memnote ("[R232] 窗口页隔离: chunk 空间不足放弃推挤(靠handler spin兜底)");\n'
+               '\t\t\t\tnebula_memnote ("[R234] 窗口页隔离: chunk 空间不足放弃推挤(靠handler兜底)");\n'
                '\t\t\t}\n'
                '\t\t}\n'
                '\t}\n'
@@ -711,8 +721,10 @@ if mm:
         '\tfor (;;) {\n'
         '\t\tusleep (300000);\n'
         '\t\tpthread_mutex_lock (&neb_wx_mutex);\n'
-        '\t\tif (neb_wx_wc > 0 && (long) neb_wx_now_ms () - neb_wx_last_act_ms > 3000) {\n'
-        '\t\t\tneb_wx_log ("[R232] watchdog: wc=%d 卡窗>3s(rwed=%d act=%d) -> 强制翻回R-X (第%d次)", neb_wx_wc, neb_wx_rwed_n, neb_wx_act_n, ++neb_wx_force_close_n);\n'
+        '\t\t/* [R234] 补 rwed_n>0：wc 已归零但 rwed 残留 RW 页同样必须翻回，\n'
+        '\t\t   覆盖异常窗口关闭路径，避免页停留 RW 触发取指 fault。 */\n'
+        '\t\tif ((neb_wx_wc > 0 || neb_wx_rwed_n > 0) && (long) neb_wx_now_ms () - neb_wx_last_act_ms > 3000) {\n'
+        '\t\t\tneb_wx_log ("[R234] watchdog: wc=%d rwed=%d 卡窗>3s(act=%d) -> 强制翻回R-X (第%d次)", neb_wx_wc, neb_wx_rwed_n, neb_wx_act_n, ++neb_wx_force_close_n);\n'
         '\t\t\tif (neb_wx_rwed_n > 0) {\n'
         '\t\t\t\tfor (int i = 0; i < neb_wx_rwed_n; i++)\n'
         '\t\t\t\t\tneb_wx_flip_range (neb_wx_rwed_addr [i], neb_wx_rwed_len [i], 0);\n'

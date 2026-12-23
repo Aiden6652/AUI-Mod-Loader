@@ -2705,9 +2705,22 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
     /* 先取证：fault 页真实权限。si_addr 对 SIGBUS/SIGSEGV 是故障虚拟地址。 */
     uintptr_t fa = si ? (uintptr_t)si->si_addr : 0;
     if (g_logfp && fa) {
+        /* [R234] 同页同 PC 重复 fault 节流：R233 真机单页 spin 36000 次把
+           [R158]+[R210]+PC_CTX+LR页 刷了 14 万行，彻底淹没真崩溃栈。
+           只打同现场前 2 次与每 4096 次，零信息损失、日志降 4 个数量级。 */
+        static uintptr_t s_r234_pg = 0, s_r234_pc = 0;
+        static int s_r234_same = 0;
+        uintptr_t r234_pc = 0;
+#ifdef __arm64__
+        if (ucv) r234_pc = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
+#endif
         long ps = sysconf(_SC_PAGESIZE);
         if (ps <= 0) ps = 16384;
         vm_address_t pg = (vm_address_t)(fa & ~((uintptr_t)ps - 1));
+        if (pg == s_r234_pg && r234_pc == s_r234_pc) s_r234_same++;
+        else { s_r234_pg = pg; s_r234_pc = r234_pc; s_r234_same = 1; }
+        int r234_show = (s_r234_same <= 2 || (s_r234_same % 4096) == 0);
+        if (r234_show) {
         vm_address_t a = pg;
         vm_size_t sz = 0;
         vm_region_basic_info_data_64_t bi;
@@ -2779,6 +2792,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         }
 #endif
         fflush(g_logfp);
+        } /* [R234] r234_show */
     }
     __sync_sub_and_fetch(&r158_in, 1);   /* 取证完成，恢复正常后可重入 */
 
@@ -2828,6 +2842,18 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 #endif
             int instr_fault = pc220 != 0 &&
                     (pc220 & ~((uintptr_t)ps220 - 1)) == (uintptr_t)pg220;
+            /* [R234] 栈页判据：mono JIT 代码页与线程栈是两个独立 mmap，
+               PC 与 SP 落在同一 vm_region 只可能是"跳到栈/数据页执行"
+               （野函数指针/返回地址被破坏），绝不可能是 W^X 活跃写窗口。
+               R233 真机 0x347b04000(1MB+32KB=mono 1MB栈+guard) PC=0x347b07790
+               与 SP=0x347b064d0 同页且全 0，被 R222 spin 误拦 36000 次≈3.6s，
+               看门狗当然救不回（根本不是窗口），把真崩溃现场淹没在 14 万行日志里。 */
+            uintptr_t sp234 = 0;
+#ifdef __arm64__
+            if (ucv) sp234 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__sp;
+#endif
+            int stack_page234 = sp234 != 0 &&
+                    (sp234 & ~((uintptr_t)ps220 - 1)) == (uintptr_t)pg220;
             /* 按页节流表（复用 g_r220_pages/counts，16 槽） */
             uintptr_t key220 = (uintptr_t)pg220;
             int slot220 = -1;
@@ -2837,7 +2863,14 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 for (int i = 0; i < 16; i++)
                     if (__sync_bool_compare_and_swap(&g_r220_pages[i], 0, key220)) { slot220 = i; break; }
             }
-            if (slot220 >= 0 && instr_fault) {
+            if (stack_page234) {
+                if (g_logfp) {
+                    fprintf(g_logfp,
+                            "[R234] 栈页取指(PC=0x%lx SP=0x%lx 同页,非W^X窗口) -> 野函数指针/栈破坏, 不spin转交mono\n",
+                            (unsigned long)pc220, (unsigned long)sp234);
+                    fflush(g_logfp);
+                }
+            } else if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
                 /* [R232] spin 上限 512->36000(≈3.6s)：与 mono 侧 R232 看门狗(卡窗>3s
                    强制翻回R-X)对齐——spin 撑到看门狗出手即可恢复，绝不在窗口可被
@@ -2853,11 +2886,22 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     nanosleep(&ts220, NULL);
                     return;   /* CPU 重试取指；窗口关闭后成功 */
                 }
+                /* [R234] 窗口/页超时兜底：不再干等看门狗后直接崩进程，
+                   主动把 fault 页翻回 R-X + 刷 icache 后 return 令 CPU 重试取指。
+                   真窗口页 -> 恢复执行；非代码/全0页 -> 立即 SIGILL 暴露真凶，
+                   避免 36000 次同 pc spin 拖死 3.6s 并刷 14 万行噪声。 */
+                int mr234 = vm_protect(mach_task_self(), (vm_address_t)pg220,
+                                       (vm_size_t)ps220, FALSE,
+                                       VM_PROT_READ | VM_PROT_EXECUTE);
+                if (mr234 == KERN_SUCCESS)
+                    sys_icache_invalidate((void *)pg220, (size_t)ps220);
                 if (g_logfp) {
-                    fprintf(g_logfp, "[R222] 页=0x%lx 取指spin超限(%d)≈3.6s, 看门狗也没救回, 转交mono\n",
-                            (unsigned long)pg220, n220);
+                    fprintf(g_logfp,
+                            "[R234] 取指spin超限(%d)≈3.6s -> 强制翻回R-X 页=0x%lx vm_protect=%d -> 重试取指\n",
+                            n220, (unsigned long)pg220, mr234);
                     fflush(g_logfp);
                 }
+                return;
             } else if (slot220 >= 0 && sig == SIGSEGV) {
                 /* 数据 fault：ESR 判定是否写 */
                 unsigned esr220 = 0;
@@ -4940,6 +4984,22 @@ static void *boot_thread_impl(void *arg) {
              "(元数据121,120+反解1,523,try/catch桩类跳过6,751),幂等,抽查 internal_from_handle/get_time 接线正确;"
              "找不到返回0与现状同坏度绝不更差,R123/R125守卫保留兜底,R127/R131正交共存。"
              "验收:不再 ConvertDelegate/Time.get_time NRE,sceneLoaded += 成功进 NOS 大厅+音乐,持续PC原生联机。");
+        hlog("[host][R234] ===== R233 真机复盘 + 栈页取指误判根治: 按名解析生效, 拦在后台野函数指针跳栈 =====");
+        hlog("[host][R234] R233真机:按名解析生效,ConvertDelegate/Time.get_time NRE消失,NOS游戏类(CosmeticData/HatData/"
+             "LongBoiPlayerBody等)cctor大量执行,PatchAll推到seq=299 ok=292 down=0;随后后台cctor风暴(Il2CppSystem.Delegate "
+             "52次/SceneManager 41次/UnityEngine.Vector2 58次并发进class_init_full),取指fault页0x1557d0000/0x167fa0000"
+             "spin短暂恢复后,最终后台_pthread_start跳到0x347b07790(页0x347b04000,size=0x108000=mono 1MB栈+guard,"
+             "PC_CTX全0,SP=0x347b064d0同页)取指SIGBUS,被R222 spin误判为W^X窗口36000次≈3.6s,看门狗0触发,刷14万行日志。");
+        hlog("[host][R234] 根因(铁证):PC与SP同页=跳到线程栈执行(野函数指针/返回地址破坏),不是W^X写窗口;"
+             "栈页prot=0x3/max=0x7/share=0与mono JIT chunk特征重合,R222 spin判据只看max混淆两者。"
+             "修法1(host.c):①栈页判据(PC与SP同vm_region)直接跳过spin转交mono打[R234]现场;"
+             "②同页同PC诊断节流(前2次+每4096次)杜绝14万行刷屏;"
+             "③spin超36000次主动vm_protect翻回R-X+刷icache后return重试,真窗口页恢复、非代码页立即SIGILL暴露真凶。"
+             "修法2(mono-mmap.c):看门狗条件补 rwed_n>0,覆盖wc已归零但页残留RW的异常态。"
+             "修法3(mono-codeman.c):R232页隔离推挤每轮窗口最多1次(原每次reserve_align都推16KB,1MB chunk仅64次即耗尽回退老路)。"
+             "0降级:只改host.c与mono源码patch,不碰IPA/模组dll/PC联机。");
+        hlog("[host][R234] 验收:不再出现14万行重复fault与3.6s spin拖死;若仍崩必见[R234]栈页取指与精简真栈,"
+             "据此定位野函数指针来源;PatchAll保持seq>=299,进NOS大厅+音乐,PC原生联机保留。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
