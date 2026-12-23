@@ -75,10 +75,13 @@ class P
                 { getByName = mod.ImportReference(m); break; }
         if (getByName == null) { Console.Error.WriteLine(TAG + " il2cpp_class_get_method_from_name 未找到"); return 1; }
 
-        // MethodInfo::.ctor(IntPtr)（从 GetMethod 引用的同一 mscorlib 程序集解析；
-        // resolver 需要指向同目录——blob 打包后 interop 与 Il2Cppmscorlib 同目录）
+        // MethodInfo::.ctor(IntPtr)。args[1] = Il2Cppmscorlib.dll 路径（CI 里在
+        // prebuilt-interop/，与 BEPINEX_CORE_DIR 不同目录——R238 首跑即因此挂）。
         var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+        var mscPath = args.Length > 1 ? args[1] : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), "Il2Cppmscorlib.dll");
+        if (!File.Exists(mscPath)) { Console.Error.WriteLine(TAG + " Il2Cppmscorlib.dll 不存在: " + mscPath); return 1; }
+        resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(mscPath)));
         var rp = new ReaderParameters { AssemblyResolver = resolver };
         var scope = ((MethodReference)stV3.Operand).DeclaringType.Scope;
         if (!(scope is AssemblyNameReference anr)) { Console.Error.WriteLine(TAG + " mscorlib scope 解析失败: " + scope); return 1; }

@@ -1052,7 +1052,8 @@ if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
   if [ -f "$D238_PROJ" ]; then
     echo "   [R238] ConvertDelegate Invoke 兜底真修（元数据直取 MethodInfo*，null 保持原路径）..."
     dotnet run --project "$D238_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
+      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" \
+      "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" || \
       { echo "   [R238] ✗ 兜底插桩失败，拒绝产出" >&2; exit 1; }
   else
     echo "   [R238] ✗ 找不到 $D238_PROJ，拒绝产出" >&2; exit 1
