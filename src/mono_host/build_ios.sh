@@ -1035,6 +1035,32 @@ else
   echo "   [R237] ✗ 缺 dotnet 或目标 dll，拒绝产出" >&2; exit 1
 fi
 
+# [R238] 真修：R236 真机[R235-DIAG]铁证 getMethodInvoke=NULL -> GetParameters() NRE。
+#   根因假设（PC端对照后概率最大）：iOS GameAssembly 的 native 反射查不到 UnityAction`2
+#   的 Invoke（stripped）或 Il2CppSystem.Type 链断。两层修：
+#   ① patch_object_classptr 特判4：GetNativeClassPointer(Il2CppSystem.Type) 直取
+#      GetInjectedBaseClassPtr("System","Type")（R227/R230 成熟模式，含结构断言）。
+#   ② patch_convertdelegate_fallback：ConvertDelegate 里 Type.GetMethod("Invoke")
+#      返回 null 时，改走 il2cpp_class_get_method_from_name(classPtr,"Invoke",
+#      managed参数个数) 从元数据层拿裸 MethodInfo*，非 0 则 new MethodInfo(ptr) 包装；
+#      仍 null 保持原路径（绝不更差）。结构断言 + 幂等 + 原子写回。
+#      R235/R237 诊断打点全部保留，修复对则打点同步确认假设。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ] && \
+   [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ]; then
+  D238_PROJ="$ROOT/../../tools/patch_convertdelegate_fallback/patch_convertdelegate_fallback.csproj"
+  if [ -f "$D238_PROJ" ]; then
+    echo "   [R238] ConvertDelegate Invoke 兜底真修（元数据直取 MethodInfo*，null 保持原路径）..."
+    dotnet run --project "$D238_PROJ" -c Release -- \
+      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
+      { echo "   [R238] ✗ 兜底插桩失败，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R238] ✗ 找不到 $D238_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R238] ✗ 缺 dotnet 或目标 dll，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]

@@ -263,9 +263,17 @@ class Program
             il.Create(OpCodes.Call, mHelper),
             il.Create(OpCodes.Ret),
         };
+        var directST = new List<Instruction>
+        {
+            il.Create(OpCodes.Ldstr, "System"),
+            il.Create(OpCodes.Ldstr, "Type"),
+            il.Create(OpCodes.Call, mHelper),
+            il.Create(OpCodes.Ret),
+        };
         var brDirectSO1 = il.Create(OpCodes.Brtrue, directSO[0]);
         var brDirectSO2 = il.Create(OpCodes.Brtrue, directSO[0]);
         var brDirectUO = il.Create(OpCodes.Brtrue, directUO[0]);
+        var brDirectST = il.Create(OpCodes.Brtrue, directST[0]);
         // R231 修 R230 真机 AddComponent SIGSEGV：检3 false 分支曾贯穿进 directSO 块，
         // 使任意类型 GetNativeClassPointer 都返回 System.Object 指针(非0) ->
         // RegisterTypeInIl2Cpp 开头 !=0 直接 return 不注册 -> CPS<BridgeRunner> 恒 0 ->
@@ -293,12 +301,25 @@ class Program
             il.Create(OpCodes.Ldstr, "UnityEngine.Object"),
             il.Create(OpCodes.Call, mStringEq),
             brDirectUO,
+            // [R238] 特判4: type.FullName == "Il2CppSystem.Type"（代理）。
+            // R236 真机 R235-DIAG: classPtr/il2cppTypeHandle/typeFromHandle 全 NONNULL，
+            // 唯 getMethodInvoke=NULL。Il2CppSystem.Type 若未注册则
+            // CPS<Type>.NativeClassPtr=0 -> il2cpp_class_get_method_from_name(0,...)=0
+            // -> R125 守卫降级 -> Type.GetMethod("Invoke") null -> GetParameters NRE。
+            // 直取 System.Type 原生类（IL2CPP 元数据里 Il2CppSystem.Type 即 System.Type），
+            // 与 R227 System.Object / R230 代理 Object 成熟模式一致。
+            il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Callvirt, mTypeFullName),
+            il.Create(OpCodes.Ldstr, "Il2CppSystem.Type"),
+            il.Create(OpCodes.Call, mStringEq),
+            brDirectST,
             brOrig,
         };
 
         foreach (var ins in prefix) il.InsertBefore(orig, ins);
         foreach (var ins in directSO) il.InsertBefore(orig, ins);
         foreach (var ins in directUO) il.InsertBefore(orig, ins);
+        foreach (var ins in directST) il.InsertBefore(orig, ins);
 
         // [R231] 结构断言：控制流边白名单检查（栈校验抓不住贯穿 bug，R230 教训）。
         // 1) directSO 块入口只允许来自两个 brtrue；2) directUO 块入口只允许来自 brDirectUO
@@ -312,16 +333,23 @@ class Program
         }
         AssertPrev(directSO[0], brOrig, "directSO入口(必须由brOrig守护,不可贯穿)");
         AssertPrev(directUO[0], directSO[3], "directUO入口(SO块ret之后)");
+        AssertPrev(directST[0], directUO[3], "directST入口(UO块ret之后)");
         if (brOrig.Operand != orig) throw new Exception("[r231] brOrig 目标错误");
         if (brDirectSO1.Operand != directSO[0] || brDirectSO2.Operand != directSO[0])
             throw new Exception("[r231] SO brtrue 目标错误");
         if (brDirectUO.Operand != directUO[0]) throw new Exception("[r231] UO brtrue 目标错误");
+        if (brDirectST.Operand != directST[0]) throw new Exception("[r238] ST brtrue 目标错误");
         // 5) 贯穿边检查：brtrue 的 FALSE 分支才是 fallthrough。检3 的 false 必须落在
         //    brOrig（无条件跳回原体），绝不能贯穿进 directSO 块（R230 真机 bug）。
-        if (brDirectUO.Next != brOrig)
-            throw new Exception("[r231] 贯穿边错误: 检3 fallthrough -> " + brDirectUO.Next + "（应为 brOrig）");
-        if (brDirectSO1.Next == directSO[0] || brDirectSO2.Next == directSO[0])
-            throw new Exception("[r231] 贯穿边错误: 检1/检2 false 路径落入 directSO 块");
+        // [R238] 贯穿边：检1/2/3 的 false 边必须不落入任何 direct 块入口
+        //（检3 false 现在落到检4 而非 brOrig）；检4 的 false 边必须落在 brOrig。
+        var blockEntries = new[] { directSO[0], directUO[0], directST[0] };
+        foreach (var pair in new[] { (brDirectSO1, "检1"), (brDirectSO2, "检2"), (brDirectUO, "检3") })
+            foreach (var be in blockEntries)
+                if (pair.Item1.Next == be)
+                    throw new Exception("[r238] 贯穿边错误: " + pair.Item2 + " false 路径落入 direct 块入口 -> " + pair.Item1.Next);
+        if (brDirectST.Next != brOrig)
+            throw new Exception("[r238] 贯穿边错误: 检4 fallthrough -> " + brDirectST.Next + "（应为 brOrig）");
         Console.WriteLine("[r231] 结构断言 5 项全过（贯穿边/跳转目标/入口守护）");
 
         // 栈深度自检：模拟该方法的控制流栈深（线性 + 分支目标）
@@ -338,8 +366,8 @@ class Program
         File.Copy(tmp, path, true);
         File.Delete(tmp);
         Console.WriteLine(visFixed
-            ? "[r230] 已注入 3 类直取（System.Object/Il2CppSystem.Object/UnityEngine.Object）+ ourImagesMap Private->Public"
-            : "[r230] 已注入 GetNativeClassPointer 3 类直取 + helper GetInjectedBaseClassPtr");
+            ? "[r238] 已注入 4 类直取（System.Object/Il2CppSystem.Object/UnityEngine.Object/Il2CppSystem.Type）+ ourImagesMap Private->Public"
+            : "[r238] 已注入 GetNativeClassPointer 4 类直取 + helper GetInjectedBaseClassPtr");
 
         // [R231] 运行时探针自测：用非特判类型(Guid)实调 GetNativeClassPointer。
         // 若存在贯穿 bug，Guid 会进 helper -> ourImagesMap 本地为 null -> NRE；

@@ -5068,16 +5068,17 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R236] 取证:在R158节流取证帧加[R236]全寄存器x4-x30(标出==PC的寄存器)、fp链回溯8层、"
              "栈sp..sp+0x1400内≈PC的槽位与sp+0x12a0..0x12e0内容,纯诊断不改行为;保留R235的7处打点。"
              "验收:boot出现本banner;若再栈页取指,据[R236]寄存器/FP链/栈槽定位谁把栈地址送进PC;0降级不碰IPA/模组dll/PC联机。");
-        hlog("[host][R237] ===== PC端对照 + getMethodInvoke=NULL 归属取证 =====");
-        hlog("[host][R237] R236真机[R235-DIAG]已打出:classPtr/il2cppTypeHandle/typeFromHandle 全 NONNULL,"
-             "唯 getMethodInvoke=NULL -> GetParameters() NRE。PC端(nos3.8+P17v3.6.4)对照:ConvertDelegate/"
-             "Type.GetMethod(string)/GetIl2CppMethodByToken 方法体三端一字不差,唯一差异=Type::.cctor 里 "
-             "GetMethod(string) 的 native 指针来源(PC=GetIl2CppMethodByToken(token 100666245),"
-             "iOS=il2cpp_class_get_method_from_name(\"GetMethod\",1)[R233])。");
-        hlog("[host][R237] 取证:4处栈中立[R237-DIAG](System.Type.NativeClassPtr / Type.GetMethod(string) nativePtr / "
-             "UnityAction2.NativeClassPtr+类名 / ConvertDelegate.classPtr+类名),0行为改变。"
-             "若 Type.GetMethod(string) nativePtr=NULL 即 R233 按名解析对 System.Type 失效;若类名非 UnityAction`2 即 classPtr 给错。"
-             "验收:boot出现本banner,日志出现[R237-DIAG]四行据此下一版真修;0降级不碰IPA/模组dll/PC联机。");
+        hlog("[host][R238] ===== ConvertDelegate Invoke 兜底真修 + Type classPtr 直取 =====");
+        hlog("[host][R238] R236真机[R235-DIAG]已打出:classPtr/il2cppTypeHandle/typeFromHandle 全 NONNULL,"
+             "唯 getMethodInvoke=NULL -> GetParameters() NRE。PC端对照后概率最大根因=iOS GameAssembly "
+             "native 反射查不到 UnityAction`2.Invoke(stripped)或 Il2CppSystem.Type 链断。"
+             "R238 两层修:①GetNativeClassPointer(Il2CppSystem.Type) 直取 System.Type 原生类"
+             "(R227/R230 成熟模式,含结构断言);②ConvertDelegate 里 Type.GetMethod(\"Invoke\")返回 null 时"
+             "改走 il2cpp_class_get_method_from_name(classPtr,\"Invoke\",managed参数个数) 元数据层直取"
+             "裸 MethodInfo*,非0则 new MethodInfo(ptr) 包装,仍 null 保持原路径绝不更差。");
+        hlog("[host][R238] 验收:sceneLoaded += 不再 NRE,PatchAll 走过 ConvertDelegate[UnityAction`2],"
+             "[R235-DIAG]/[R237-DIAG] 打点保留可确认假设;若 getMethodInvoke 仍 NULL 且兜底也没救回,"
+             "[R235-DIAG] getParameters=NONNULL 行会暴露下一层。0降级不碰IPA/模组dll/PC联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
