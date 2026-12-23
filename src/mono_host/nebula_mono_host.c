@@ -2789,6 +2789,56 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 fprintf(g_logfp, "[R210] LR页=0x%lx prot=0x%x max=0x%x share=%d X=%d size=0x%lx\n",
                         (unsigned long)lrp, lbi.protection, lbi.max_protection,
                         lbi.shared, !!(lbi.protection & VM_PROT_EXECUTE), (unsigned long)lsz);
+
+            /* [R236] 栈页取指现场全寄存器 + fp 链回溯 + 栈槽定位 PC 来源。
+               R234/R235 两次寄存器完全一致(ASLR 后 LR 相对 UnityFramework 偏移相同,
+               pc-sp=0x12c0, x1=sp+8, x2=1),证伪偶发竞态;反汇编 LR 处 VMA=0x246a2c
+               (slide=0x118000000) 为 madd、前一条非 bl,连 LR 都不是合法返回地址。
+               只打 ==PC 的寄存器与栈槽,不加任何行为改变。 */
+            {
+                uintptr_t r236_pc = pc210;
+                uintptr_t r236_sp = (uintptr_t)ss->__sp;
+                uintptr_t r236_fp = (uintptr_t)ss->__fp;
+                for (int base = 4; base <= 28; base += 9) {
+                    int end = base + 8; if (end > 30) end = 30;
+                    fprintf(g_logfp, "[R236] X%d-X%d:", base, end);
+                    for (int q = base; q <= end; q++)
+                        fprintf(g_logfp, " x%d=0x%lx%s", q, (unsigned long)ss->__x[q],
+                                (uintptr_t)ss->__x[q] == r236_pc ? "(==PC!)" : "");
+                    fprintf(g_logfp, "\n");
+                }
+                uintptr_t curfp = r236_fp;
+                for (int lev = 0; lev < 8 && curfp >= r236_sp && curfp < r236_sp + 0x4000; lev++) {
+                    uintptr_t pair[2] = {0, 0};
+                    vm_size_t outp = 0;
+                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)curfp, sizeof(pair),
+                                          (vm_address_t)pair, &outp) != KERN_SUCCESS ||
+                        outp != sizeof(pair)) break;
+                    fprintf(g_logfp, "[R236] FP#%d @0x%lx -> prevfp=0x%lx lr=0x%lx\n",
+                            lev, (unsigned long)curfp, (unsigned long)pair[0], (unsigned long)pair[1]);
+                    if (!pair[0] || pair[0] <= curfp) break;
+                    curfp = pair[0];
+                }
+                uint8_t stackbuf[0x1400];
+                vm_size_t outs = 0;
+                if (vm_read_overwrite(mach_task_self(), (vm_address_t)r236_sp, sizeof(stackbuf),
+                                      (vm_address_t)stackbuf, &outs) == KERN_SUCCESS &&
+                    outs == sizeof(stackbuf)) {
+                    for (unsigned off = 0; off + 8 <= sizeof(stackbuf); off += 8) {
+                        uintptr_t v = 0;
+                        memcpy(&v, stackbuf + off, 8);
+                        if (v >= r236_pc - 0x40 && v <= r236_pc + 0x40)
+                            fprintf(g_logfp, "[R236] 栈槽 sp+0x%x = 0x%lx (≈PC)\n", off, (unsigned long)v);
+                    }
+                    fprintf(g_logfp, "[R236] 栈 sp+0x12a0..0x12e0:");
+                    for (unsigned off = 0x12a0; off <= 0x12e0; off += 8) {
+                        uintptr_t v = 0;
+                        memcpy(&v, stackbuf + off, 8);
+                        fprintf(g_logfp, " +0x%x=0x%lx", off, (unsigned long)v);
+                    }
+                    fprintf(g_logfp, "\n");
+                }
+            }
         }
 #endif
         fflush(g_logfp);
@@ -5010,6 +5060,14 @@ static void *boot_thread_impl(void *arg) {
              "([R235-DIAG] classPtr / il2cppTypeHandle / typeFromHandle / getMethodInvoke / getParameters / "
              "trampoline / il2cppDelegate),不调ToString、不改参数/返回值/分支/调用顺序,IL栈深度自检通过才写回。"
              "验收:boot出现本banner,日志出现7行[R235-DIAG]精确标出NULL环节,下一版据此真修;0降级不碰IPA/模组dll/PC联机。");
+        hlog("[host][R236] ===== R235真机复盘 + 后台栈页取指全寄存器/FP链/栈槽取证 =====");
+        hlog("[host][R236] R235真机:后台跳栈崩抢先于ConvertDelegate(PatchAll停在seq=320),7行[R235-DIAG]未打出。"
+             "R234/R235现场寄存器跨ASLR完全一致:LR相对UnityFramework偏移相同、pc-sp=0x12c0、x1=sp+8、x2=1;"
+             "用IL2CPP导出(il2cpp_domain_get等4个)反算slide=0x118000000,反汇编LR处VMA=0x246a2c为madd、"
+             "前一条非bl/blr,连LR都不是合法返回地址 -> 确定性PC+LR上下文破坏,非偶发W^X竞态。");
+        hlog("[host][R236] 取证:在R158节流取证帧加[R236]全寄存器x4-x30(标出==PC的寄存器)、fp链回溯8层、"
+             "栈sp..sp+0x1400内≈PC的槽位与sp+0x12a0..0x12e0内容,纯诊断不改行为;保留R235的7处打点。"
+             "验收:boot出现本banner;若再栈页取指,据[R236]寄存器/FP链/栈槽定位谁把栈地址送进PC;0降级不碰IPA/模组dll/PC联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
