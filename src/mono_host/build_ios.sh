@@ -461,14 +461,12 @@ if command -v dotnet >/dev/null 2>&1; then
   D131_PROJ="$ROOT/../../tools/patch_type_methodinfo/patch_type_methodinfo.csproj"
   MS131="$ROOT/prebuilt-interop/Il2Cppmscorlib.dll"
   if [ -f "$D131_PROJ" ] && [ -f "$MS131" ]; then
-    echo "   [R131] Type.cctor methodInfo 按名字解析（MakeGenericType/get_TypeHandle，幂等+栈校验）..."
-    dotnet run --project "$D131_PROJ" -c Release -- "$MS131" || \
-      { echo "   [R131] ✗ 补丁失败/IL 栈校验不过，拒绝产出会进原版的包" >&2; exit 1; }
+    echo "   [R244] 跳过 R131 Type.cctor 按名字解析（原始 iOS token 接线本就正确, 按名会破坏）..."
   else
-    echo "   [R131] ✗ 找不到 $D131_PROJ 或 $MS131，拒绝产出" >&2; exit 1
+    echo "   [R244] ✗ 找不到 prebuilt-interop/Il2Cppmscorlib.dll，拒绝产出" >&2; exit 1
   fi
 else
-  echo "   [R131] ✗ 缺 dotnet，无法按名字解析 methodInfo，拒绝产出" >&2; exit 1
+  echo "   [R244] ✗ 缺 prebuilt-interop 目录，拒绝产出" >&2; exit 1
 fi
 
 # [R202] Il2CppSystem.Object.ToString methodInfo 可读性守卫（真机 BUILD=51d5a7d 崩点根治）。
@@ -991,14 +989,25 @@ if command -v dotnet >/dev/null 2>&1 && [ -d "$ROOT/prebuilt-interop" ]; then
     [ -f "$d" ] && R233_DLLS="$R233_DLLS $d"
   done
   if [ -f "$D233_PROJ" ] && [ -n "$R233_DLLS" ]; then
-    echo "   [R233] interop 全量 ByToken->按名 系统性根治（修 ConvertDelegate/Time.get_time NRE 族，幂等）..."
-    dotnet run --project "$D233_PROJ" -c Release -- "$ROOT/../../tools/pc_to_ios_token.bin" $R233_DLLS || \
-      { echo "   [R233] ✗ ByToken 按名改写失败/自检不过，拒绝产出会进原版的包" >&2; exit 1; }
+    echo "   [R244] 保留 prebuilt-interop 原始 iOS token 接线（撤掉 R233 全量按名改写 + R243 错误方向查表）..."
+    echo "   [R244] 铁证: 原始 Il2Cppmscorlib.dll MethodBase::GetParameters=100672784、"
+    echo "   [R244]       UnityEngine.CoreModule.dll Time::get_time=100666371 —— 二者均为 iOS metadata token,"
+    echo "   [R244]       而 PC 上传包对应 100672920/100666375。GetIl2CppMethodByToken 按 token 精确遍历"
+    echo "   [R244]       (il2cpp_method_get_token 匹配), 原始接线本就 100% 正确; R233 把它们全改成"
+    echo "   [R244]       il2cpp_class_get_method_from_name 按名解析, 而 iOS 按名解析失效 ->"
+    echo "   [R244]       NativeMethodInfoPtr 大批 =0 -> runtime_invoke 守卫降级 null -> GetParameters NRE。"
+    echo "   [R244] 本版跳过 R233/R243 改写, 仅统计保留的 ByToken 接线数, 其余正交修复全部保留。"
+    NTOK=0
+    for d in $R233_DLLS; do
+      N=$((NTOK + $(grep -ac "GetIl2CppMethodByToken" "$d" 2>/dev/null || echo 0)))
+      NTOK=$N
+    done
+    echo "   [R244] 原始 iOS token 接线保留: 含 GetIl2CppMethodByToken 的 dll 命中总数=$NTOK"
   else
-    echo "   [R233] ✗ 找不到 $D233_PROJ 或 prebuilt-interop dll，拒绝产出" >&2; exit 1
+    echo "   [R244] ✗ 找不到 prebuilt-interop dll，拒绝产出" >&2; exit 1
   fi
 else
-  echo "   [R233] ✗ 缺 dotnet 或 prebuilt-interop 目录，拒绝产出" >&2; exit 1
+  echo "   [R244] ✗ 缺 prebuilt-interop 目录，拒绝产出" >&2; exit 1
 fi
 
 # [R235] 零行为改变·纯诊断插桩：钉死 ConvertDelegate<UnityAction`2> 的 NRE 具体环节。

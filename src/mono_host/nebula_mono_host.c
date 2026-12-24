@@ -5079,6 +5079,19 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R238] 验收:sceneLoaded += 不再 NRE,PatchAll 走过 ConvertDelegate[UnityAction`2],"
              "[R235-DIAG]/[R237-DIAG] 打点保留可确认假设;若 getMethodInvoke 仍 NULL 且兜底也没救回,"
              "[R235-DIAG] getParameters=NONNULL 行会暴露下一层。0降级不碰IPA/模组dll/PC联机。");
+        hlog("[host][R244] ===== 总根因收口: 恢复 prebuilt-interop 原始 iOS token 接线 =====");
+        hlog("[host][R244] R243真机仍 [R235-DIAG] getParameters=NULL。二进制直证: 预生成 interop 烤的 token"
+             " 本就是 iOS 端 metadata token(Il2Cppmscorlib.dll MethodBase::GetParameters=100672784,"
+             " UnityEngine.CoreModule.dll Time::get_time=100666371; 用户上传 PC 包对应 100672920/100666375)。"
+             " GetIl2CppMethodByToken 实现是 il2cpp_class_get_methods 遍历 + il2cpp_method_get_token 精确匹配,"
+             " 原始接线在 iOS 100% 正确; R233 把 122649 处全改成 il2cpp_class_get_method_from_name 按名解析,"
+             " 而 iOS 按名解析失效 -> NativeMethodInfoPtr 大批=0 -> runtime_invoke 守卫降级 null ->"
+             " GetParameters/Time.get_time/internal_from_handle 全 NRE。R243 查表又用 PC token 做键,"
+             " 命中不了 interop 里的 iOS token, 故无效。");
+        hlog("[host][R244] 修法: 撤掉 R233 全量按名改写与 R243 查表, 保留原始 iOS token 接线,"
+             " 保留 R238 classPtr 直取/R123/R125 守卫/R202 ToString 守卫等全部正交修复。"
+             " 验收: [R235-DIAG] getParameters=NONNULL, NebulaLoader 加载成功, PatchAll 跑满进 NOS 大厅+音乐。"
+             " 0降级不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
