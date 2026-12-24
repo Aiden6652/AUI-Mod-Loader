@@ -72,7 +72,7 @@ class Program
             AssemblyResolver = resolver,
         });
         var mod = asm.MainModule;
-        long dllCalls = 0, dllRewritten = 0;
+        long dllCalls = 0, dllRewritten = 0, r242Fallback = 0;
 
         foreach (var type in mod.GetTypes().ToList())
         {
@@ -138,6 +138,16 @@ class Program
                 edits.Add(new Edit(tokenIdx, i, mname, pcount, mr));
             }
 
+            if (edits.Count == 0 || newRefProto == null) continue;
+
+            // [R242] 构造 IIR::IL2CPP::R242_EnsureMethod 引用（scope 复用本模块已有 IIR 0.0.0.0）
+            var ensureRef = new MethodReference("R242_EnsureMethod",
+                mod.TypeSystem.IntPtr, newRefProto.DeclaringType) { HasThis = false };
+            ensureRef.Parameters.Add(new ParameterDefinition("clazz", 0, mod.TypeSystem.IntPtr));
+            ensureRef.Parameters.Add(new ParameterDefinition("name", 0, mod.TypeSystem.String));
+            ensureRef.Parameters.Add(new ParameterDefinition("count", 0, mod.TypeSystem.Int32));
+            ensureRef.Parameters.Add(new ParameterDefinition("orig", 0, mod.TypeSystem.IntPtr));
+
             // 倒序应用，保证索引有效
             foreach (var e in edits.AsEnumerable().Reverse())
             {
@@ -152,8 +162,37 @@ class Program
                 newRef.Parameters.Add(new ParameterDefinition("count", 0, e.ByToken.Parameters[1].ParameterType));
                 il.InsertBefore(oldCall, il.Create(OpCodes.Ldstr, e.Name));
                 il.InsertBefore(oldCall, il.Create(OpCodes.Ldc_I4, e.PCount));
-                il.Replace(oldCall, il.Create(OpCodes.Call, newRef));
+                var newCall = il.Create(OpCodes.Call, newRef);
+                il.Replace(oldCall, newCall);
                 il.Remove(oldToken);
+
+                // [R242] 元数据遍历兜底：按名为 0 时用 il2cpp_class_get_methods 遍历匹配
+                //   ldsfld F; brtrue done; ldsfld CPS; ldstr name; ldc.i4 count;
+                //   ldsfld F; call R242_EnsureMethod; stsfld F; done: nop   (出口栈0)
+                var st = newCall.Next;
+                if (st != null && st.OpCode == OpCodes.Stsfld &&
+                    newCall.Previous != null && newCall.Previous.Previous != null &&
+                    newCall.Previous.Previous.Previous != null &&
+                    newCall.Previous.Previous.Previous.OpCode == OpCodes.Ldsfld)
+                {
+                    var fieldRef = (FieldReference)st.Operand;
+                    var cpsRef = (FieldReference)newCall.Previous.Previous.Previous.Operand;
+                    var done = il.Create(OpCodes.Nop);
+                    var seq = new[] {
+                        il.Create(OpCodes.Ldsfld, fieldRef),
+                        il.Create(OpCodes.Brtrue, done),
+                        il.Create(OpCodes.Ldsfld, cpsRef),
+                        il.Create(OpCodes.Ldstr, e.Name),
+                        il.Create(OpCodes.Ldc_I4, e.PCount),
+                        il.Create(OpCodes.Ldsfld, fieldRef),
+                        il.Create(OpCodes.Call, ensureRef),
+                        il.Create(OpCodes.Stsfld, fieldRef),
+                        done
+                    };
+                    var anchor = st;
+                    foreach (var x in seq) { il.InsertAfter(anchor, x); anchor = x; }
+                    r242Fallback++;
+                }
             }
 
             if (edits.Count > 0 && !VerifyCctorStack(cctor))
@@ -174,7 +213,7 @@ class Program
         asm.Dispose();
         File.Copy(tmp, path, true);
         File.Delete(tmp);
-        Console.WriteLine($"[r233] {Path.GetFileName(path)}: ByToken={dllCalls} 按名改写={dllRewritten} 跳过={dllCalls - dllRewritten}");
+        Console.WriteLine($"[r233] {Path.GetFileName(path)}: ByToken={dllCalls} 按名改写={dllRewritten} 遍历兜底={r242Fallback} 跳过={dllCalls - dllRewritten}");
         return true;
     }
 

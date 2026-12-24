@@ -948,6 +948,25 @@ else
   echo "   [R150] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法注入 Version 兼容 patch，拒绝产出" >&2; exit 1
 fi
 
+# [R242] 公共 helper 注入（必须在 R233 之前）：IIR::IL2CPP 加 3 个 public static 方法，
+#   供全量 interop dll 的 native method 指针元数据遍历兜底复用（同程序集零 scope 风险）。
+#   R242_GetMethodByName 用 il2cpp_class_get_methods 遍历 MethodInfo*，绕开 iOS 上
+#   il2cpp_class_get_method_from_name 按名哈希/字符串被 strip 导致的失效。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D242H_PROJ="$ROOT/../../tools/patch_r242_helper/patch_r242_helper.csproj"
+  if [ -f "$D242H_PROJ" ]; then
+    echo "   [R242] IIR 公共元数据遍历 helper 注入（幂等）..."
+    dotnet run --project "$D242H_PROJ" -c Release -- \
+      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
+      { echo "   [R242] ✗ IIR helper 注入失败，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R242] ✗ 找不到 $D242H_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R242] ✗ 缺 dotnet 或 IIR.dll，拒绝产出" >&2; exit 1
+fi
+
 # [R233] 系统性根治预生成 interop 烤死 token 错位（0降级·跨 AU 版本/设备/iOS·幂等）。
 #   真机 R232(BUILD=dabf1c6) 铁证：W^X 死锁已修、PatchAll seq=339 ok=330 跑满后，
 #     NebulaLoader 加载 NOS 仍崩 ConvertDelegate<UnityAction`2> NRE，随后 Time.get_time
@@ -1060,6 +1079,29 @@ if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
   fi
 else
   echo "   [R238] ✗ 缺 dotnet 或目标 dll，拒绝产出" >&2; exit 1
+fi
+
+
+# [R242] UnityEngine.Time 核心零参 getter 的 icall 直调兜底 + 3 处纯标签诊断。
+#   R241 真机已证 getMethodInvoke=NONNULL（R238 生效），但 ConvertDelegate 推进到
+#   Il2CppSystem.Reflection.MethodBase::GetParameters() 返回 NULL（同根因：iOS 按名解析失效）。
+#   R242 全量遍历兜底覆盖 129,394 处 NativeMethodInfoPtr 接线；本步额外给 Time 的
+#   get_time/deltaTime/unscaledTime/realtimeSinceStartup/fixedTime/frameCount 加
+#   il2cpp_resolve_icall_Raw 直调兜底（元数据名被 strip 时仍能取到时间），并打
+#   [R242-DIAG] 纯标签诊断（R241 同款空栈版，零跨程序集方法引用）。
+if command -v dotnet >/dev/null 2>&1 && \
+   [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ]; then
+  D242T_PROJ="$ROOT/../../tools/patch_time_get_time/patch_time_get_time.csproj"
+  if [ -f "$D242T_PROJ" ]; then
+    echo "   [R242] Time icall 直调兜底 + 纯标签诊断（幂等）..."
+    dotnet run --project "$D242T_PROJ" -c Release -- \
+      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" || \
+      { echo "   [R242] ✗ Time 兜底失败，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R242] ✗ 找不到 $D242T_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R242] ✗ 缺 dotnet 或 UnityEngine.CoreModule.dll，拒绝产出" >&2; exit 1
 fi
 
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
