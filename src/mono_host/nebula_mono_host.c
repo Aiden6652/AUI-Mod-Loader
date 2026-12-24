@@ -5092,6 +5092,18 @@ static void *boot_thread_impl(void *arg) {
              " 保留 R238 classPtr 直取/R123/R125 守卫/R202 ToString 守卫等全部正交修复。"
              " 验收: [R235-DIAG] getParameters=NONNULL, NebulaLoader 加载成功, PatchAll 跑满进 NOS 大厅+音乐。"
              " 0降级不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R245] ===== R244 真机收口: 恢复原始 token 后症状逐字不变 -> 真修运行时 methodPointer/虚解析 =====");
+        hlog("[host][R245] R244 真机 BUILD=80752fe: [R235-DIAG] getMethodInvoke=NONNULL / getParameters=NULL,"
+             " Time.get_time() NRE 与 R233/R242/R243 完全一致, 证明根因与 token 接线/按名解析无关。"
+             " 反编译原始 Il2Cppmscorlib.dll: MethodBase::GetParameters() 用"
+             " il2cpp_object_get_virtual_method(obj, abstractMethod) -> il2cpp_runtime_invoke; iOS 前者返回 0,"
+             " R125 守卫把 runtime_invoke(0) 降级 null -> GetParameters()=NULL -> ConvertDelegate NRE。"
+             " R242 已证 Time::get_time 的 il2cpp_resolve_icall 为 NONNULL, 但其直调分支误加 method==0 条件从未触发。");
+        hlog("[host][R245] 修法: ①GetParameters 的虚方法返回 0 时从 obj->klass 元数据遍历按名取具体实现"
+             " RuntimeMethodInfo::GetParameters(0 参) 再交 runtime_invoke(签名相同、零栈变化、栈自检);"
+             " ②Time 6 个 getter 改为 icall 优先直调; ③加 [R245-DIAG] GetParameters.vm=NULL/NONNULL。"
+             " 验收: [R245-DIAG] vm=NONNULL, [R235-DIAG] getParameters=NONNULL, Time.get_time() 不再 NRE,"
+             " NebulaLoader 成功进 NOS 大厅+音乐。0降级不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

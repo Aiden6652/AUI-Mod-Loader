@@ -1113,6 +1113,36 @@ else
   echo "   [R242] ✗ 缺 dotnet 或 UnityEngine.CoreModule.dll，拒绝产出" >&2; exit 1
 fi
 
+# [R245] R244 真机复盘：撤掉 R131/R233/R243 后 [R235-DIAG] getParameters=NULL、Time.get_time()
+#   NRE 与 R233/R242/R243 逐字一致 -> 根因不在 token 接线/按名解析。
+#   两处同源于 iOS 上 il2cpp_runtime_invoke 拿到的 MethodInfo* 未绑定/虚解析失败：
+#   ① Il2CppSystem.Reflection.MethodBase::GetParameters() 调
+#      il2cpp_object_get_virtual_method(obj, abstractMethod) 在 iOS 返回 0 ->
+#      R125 守卫把 runtime_invoke(0) 降级 IntPtr.Zero -> GetParameters()=NULL ->
+#      ConvertDelegate[UnityAction`2] NRE。修法：返回值=0 时从 obj->klass 元数据遍历
+#      按名取具体实现 RuntimeMethodInfo::GetParameters(0 参) 再交 runtime_invoke；
+#      替换点与原子指令签名 (IntPtr,IntPtr)->IntPtr 完全一致，零栈变化，内置栈校验。
+#   ② UnityEngine.Time 6 个 static icall getter：NativeMethodInfoPtr 非 0 但 methodPointer
+#      未绑定 -> runtime_invoke 返回 null -> NRE；R242 已证 il2cpp_resolve_icall 为
+#      NONNULL，但直调分支误加 method==0 前置条件从未触发。修法：icall 优先直调。
+#   另加 [R245-DIAG] GetParameters.vm=NULL/NONNULL 纯标签诊断。
+if command -v dotnet >/dev/null 2>&1 && \
+   [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ] && \
+   [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ]; then
+  D245_PROJ="$ROOT/../../tools/patch_r245/patch_r245.csproj"
+  if [ -f "$D245_PROJ" ]; then
+    echo "   [R245] GetParameters 虚方法元数据补齐 + Time icall 优先直调 + 诊断（幂等）..."
+    dotnet run --project "$D245_PROJ" -c Release -- \
+      "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" \
+      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" || \
+      { echo "   [R245] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R245] ✗ 找不到 $D245_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R245] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]
