@@ -992,7 +992,7 @@ if command -v dotnet >/dev/null 2>&1 && [ -d "$ROOT/prebuilt-interop" ]; then
   done
   if [ -f "$D233_PROJ" ] && [ -n "$R233_DLLS" ]; then
     echo "   [R233] interop 全量 ByToken->按名 系统性根治（修 ConvertDelegate/Time.get_time NRE 族，幂等）..."
-    dotnet run --project "$D233_PROJ" -c Release -- $R233_DLLS || \
+    dotnet run --project "$D233_PROJ" -c Release -- "$ROOT/../../tools/pc_to_ios_token.bin" $R233_DLLS || \
       { echo "   [R233] ✗ ByToken 按名改写失败/自检不过，拒绝产出会进原版的包" >&2; exit 1; }
   else
     echo "   [R233] ✗ 找不到 $D233_PROJ 或 prebuilt-interop dll，拒绝产出" >&2; exit 1

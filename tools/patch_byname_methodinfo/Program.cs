@@ -30,12 +30,75 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
 class Program
 {
-    static long s_calls = 0, s_meta = 0, s_parsed = 0, s_skipped = 0;
+    static long s_calls = 0, s_meta = 0, s_parsed = 0, s_skipped = 0, s_table = 0, s_tableChanged = 0;
+    static readonly Dictionary<string,int> exact = new Dictionary<string,int>();
+
+    // [R243] PC GameAssembly.dll <-> iOS UnityFramework 精确 token 映射表
+    static void LoadTokenMap(string path)
+    {
+        var b = File.ReadAllBytes(path);
+        int p = 0;
+        while (p < b.Length)
+        {
+            int pc = BitConverter.ToInt32(b, p); p += 4;
+            int ios = BitConverter.ToInt32(b, p); p += 4;
+            int len = BitConverter.ToUInt16(b, p); p += 2;
+            string t = Encoding.UTF8.GetString(b, p, len); p += len;
+            exact[t + "|" + pc] = ios;
+        }
+        Console.WriteLine($"[r243] 载入 PC->iOS token 映射 {exact.Count} 条");
+    }
+
+    static string Norm(string full)
+    {
+        if (full == null) return null;
+        int lt = full.IndexOf('<');
+        if (lt > 0) full = full.Substring(0, lt);
+        if (full.StartsWith("Il2Cpp") && full.Length > 6 && char.IsUpper(full[6]))
+            full = full.Substring(6);
+        return full;
+    }
+    static IEnumerable<string> CompilerNames(string n)
+    {
+        var m = Regex.Match(n, @"^_([A-Za-z0-9_]+)_d__(\d+)$");
+        if (m.Success) yield return "<" + m.Groups[1].Value + ">d__" + m.Groups[2].Value;
+        if (n.StartsWith("__c")) yield return "<>" + n.Substring(2);
+    }
+    static IEnumerable<string> NormAll(string raw)
+    {
+        var n = Norm(raw);
+        if (n == null) yield break;
+        yield return n;
+        foreach (var x in CompilerNames(n)) yield return x;
+        int slash = n.LastIndexOf('/');
+        if (slash >= 0)
+        {
+            var sh = n.Substring(slash + 1);
+            yield return sh;
+            foreach (var x in CompilerNames(sh)) yield return x;
+        }
+    }
+    static IEnumerable<string> TypeCandidates(Mono.Collections.Generic.Collection<Instruction> ins, int callIdx)
+    {
+        for (int j = callIdx + 1; j < Math.Min(ins.Count, callIdx + 6); j++)
+            if (ins[j].OpCode == OpCodes.Stsfld && ins[j].Operand is FieldReference fr)
+                foreach (var n in NormAll(fr.DeclaringType.FullName)) yield return n;
+        for (int j = callIdx - 1; j >= Math.Max(0, callIdx - 6); j--)
+        {
+            if (ins[j].OpCode != OpCodes.Ldsfld || !(ins[j].Operand is FieldReference f2)) continue;
+            var dt = f2.DeclaringType;
+            if (dt is GenericInstanceType git && git.GenericArguments.Count > 0)
+                foreach (var n in NormAll(git.GenericArguments[0].FullName)) yield return n;
+            foreach (var n in NormAll(dt.FullName)) yield return n;
+        }
+    }
 
     static readonly string[] VisMarkers = { "Public", "Private", "Protected", "Internal", "InternalCall" };
 
@@ -46,8 +109,10 @@ class Program
             Console.Error.WriteLine("用法: patch_byname_methodinfo <dll路径...>");
             return 2;
         }
+        var mapFile = args.FirstOrDefault(a => a.EndsWith(".bin", StringComparison.OrdinalIgnoreCase));
+        if (mapFile != null && File.Exists(mapFile)) LoadTokenMap(mapFile);
         int fail = 0;
-        foreach (var path in args)
+        foreach (var path in args.Where(a => !a.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)))
         {
             try { if (!ProcessDll(path)) fail++; }
             catch (Exception e)
@@ -56,7 +121,7 @@ class Program
                 fail++;
             }
         }
-        Console.WriteLine($"[r233] 汇总: ByToken调用={s_calls} 按名改写={s_meta + s_parsed} (元数据{s_meta}/字段名反解{s_parsed}) 跳过={s_skipped}");
+        Console.WriteLine($"[r233] 汇总: ByToken调用={s_calls} 查表精确={s_table}(换token={s_tableChanged}) 按名改写={s_meta + s_parsed} (元数据{s_meta}/字段名反解{s_parsed}) 跳过={s_skipped}");
         return fail == 0 ? 0 : 1;
     }
 
@@ -114,7 +179,7 @@ class Program
                     fr2.Name == null || !fr2.Name.StartsWith("NativeMethodInfoPtr_"))
                 { s_skipped++; continue; }
 
-                string mname; int pcount;
+                string mname; int pcount; bool fromMeta = false;
                 if (fieldUser.TryGetValue(fr2.Name, out var user) && user.Parameters != null)
                 {
                     mname = user.Name; pcount = user.Parameters.Count;
@@ -123,11 +188,10 @@ class Program
                             a.ConstructorArguments.Count > 0 && a.ConstructorArguments[0].Value is string on &&
                             !string.IsNullOrEmpty(on))
                         { mname = on; break; }
-                    s_meta++;
+                    fromMeta = true;
                 }
                 else if (TryParseFieldName(fr2.Name, out mname, out pcount))
                 {
-                    s_parsed++;
                 }
                 else { s_skipped++; continue; }
 
@@ -135,6 +199,30 @@ class Program
                 if (tokenIdx < 0 || !instrs[tokenIdx].OpCode.Name.StartsWith("ldc.i4"))
                 { s_skipped++; continue; }
 
+                // [R243] 查表优先：命中则直接把烤死的 PC token 换成 iOS token，保留原生 GetIl2CppMethodByToken
+                if (exact.Count > 0)
+                {
+                    int pcTok;
+                    try { pcTok = Convert.ToInt32(instrs[tokenIdx].Operand); }
+                    catch { pcTok = 0; }
+                    int iosTok = 0;
+                    if (pcTok != 0)
+                        foreach (var tn in TypeCandidates(instrs, i))
+                            if (exact.TryGetValue(tn + "|" + pcTok, out iosTok)) break;
+                    if (iosTok != 0)
+                    {
+                        s_table++;
+                        if (iosTok != pcTok)
+                        {
+                            instrs[tokenIdx].OpCode = OpCodes.Ldc_I4;
+                            instrs[tokenIdx].Operand = iosTok;
+                            s_tableChanged++;
+                        }
+                        continue;
+                    }
+                }
+
+                if (fromMeta) s_meta++; else s_parsed++;
                 edits.Add(new Edit(tokenIdx, i, mname, pcount, mr));
             }
 
