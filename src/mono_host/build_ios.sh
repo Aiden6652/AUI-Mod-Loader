@@ -1143,6 +1143,33 @@ else
   echo "   [R245] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
 
+# [R246] R245 真机证伪「虚解析返回 0」：[R245-DIAG] GetParameters.vm=NONNULL，
+#   但 [R235-DIAG] getParameters=NULL 仍逐字不变 -> iOS 上 il2cpp_runtime_invoke 对
+#   RuntimeMethodInfo::GetParameters 返回 NULL，ConvertDelegate 直接 get_Count() -> NRE。
+#   真修：绕开 il2cpp_runtime_invoke 反射坏链，在 Il2CppInterop.Runtime.dll 的
+#   DelegateSupport::ConvertDelegate<T> 中注入 R246_BuildParameters(IntPtr,Int32)，
+#   用 IL2CPP 标准 metadata C API 直接构造等价的 Il2CppReferenceArray<ParameterInfo>：
+#   il2cpp_class_get_method_from_name(classPtr,"Invoke",managedCount) ->
+#   il2cpp_method_get_param_count/get_param/il2cpp_type_get_object ->
+#   il2cpp_object_new(ParameterInfo) + il2cpp_class_get_field_from_name("ClassImpl") +
+#   il2cpp_field_set_value_object + il2cpp_array_new + 写数组元素区(0x20 header)。
+#   返回类型与 GetParameters() 完全一致，后续参数校验 IL 一字不改；内置全量栈自检与幂等，
+#   带 [R246-DIAG] 纯标签诊断。0 降级不碰 IPA/模组 dll/PC 原生联机。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D246_PROJ="$ROOT/../../tools/patch_r246/patch_r246.csproj"
+  if [ -f "$D246_PROJ" ]; then
+    echo "   [R246] ConvertDelegate 改用 IL2CPP metadata C API 构造 ParameterInfo[]（幂等）..."
+    dotnet run --project "$D246_PROJ" -c Release -- \
+      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
+      { echo "   [R246] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R246] ✗ 找不到 $D246_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R246] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]

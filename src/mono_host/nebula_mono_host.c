@@ -5104,6 +5104,16 @@ static void *boot_thread_impl(void *arg) {
              " ②Time 6 个 getter 改为 icall 优先直调; ③加 [R245-DIAG] GetParameters.vm=NULL/NONNULL。"
              " 验收: [R245-DIAG] vm=NONNULL, [R235-DIAG] getParameters=NONNULL, Time.get_time() 不再 NRE,"
              " NebulaLoader 成功进 NOS 大厅+音乐。0降级不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R246] ===== R245 真机证伪虚解析返回 0: vm=NONNULL 但 getParameters=NULL -> 绕开 runtime_invoke =====");
+        hlog("[host][R246] R245 真机: [R245-DIAG] GetParameters.vm=NONNULL, [R235-DIAG] getParameters=NULL"
+             " 逐字不变 -> 真因是 iOS 上 il2cpp_runtime_invoke 对 RuntimeMethodInfo::GetParameters 返回 NULL,"
+             " ConvertDelegate 直接 get_Count() NRE。");
+        hlog("[host][R246] 修法: 在 Il2CppInterop.Runtime.dll DelegateSupport::ConvertDelegate<T> 注入"
+             " R246_BuildParameters, 用 IL2CPP metadata C API (class_get_method_from_name/"
+             "method_get_param_count/get_param/type_get_object/object_new/field_set_value_object/array_new)"
+             " 直接构造等价 Il2CppReferenceArray<ParameterInfo>, 后续校验 IL 一字不改。"
+             " 验收: [R246-DIAG] 无 NULL 打点, [R235-DIAG] getParameters=NONNULL, NebulaLoader 成功进 NOS 大厅+音乐。"
+             " 0降级不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
