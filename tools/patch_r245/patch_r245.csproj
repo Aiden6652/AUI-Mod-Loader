@@ -3,5 +3,5 @@
     <OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework>
     <RollForward>LatestMajor</RollForward><AssemblyName>patch_r245</AssemblyName><Nullable>disable</Nullable>
   </PropertyGroup>
-  <ItemGroup><Reference Include="Mono.Cecil"><HintPath>../../bepinex-core/Mono.Cecil.dll</HintPath></Reference></ItemGroup>
+  <ItemGroup><Reference Include="Mono.Cecil"><HintPath>../../src/mono_host/bepinex-core/Mono.Cecil.dll</HintPath></Reference></ItemGroup>
 </Project>
