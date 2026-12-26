@@ -2880,8 +2880,15 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         mach_port_t obj220 = MACH_PORT_NULL;
         kern_return_t kr220 = vm_region_64(mach_task_self(), &a220, &sz220,
                              VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi220, &cnt220, &obj220);
+        /* [R247] R246 真机铁证：最后一条致命 fault 页 0x12fea4000
+           prot=0x3 max=0x7 share=1 R=1 W=1 X=0 size=0x40000 sig=10，
+           PC_CTX 是真实 arm64 指令；前面 14 条 shared==0 全被 [R222] spin
+           (n=1) 自愈掉，唯独这条 share=1 因 shared==0 判据漏网 -> 转交 mono
+           SIGSEGV 崩。VM_SHARED=1 仍是 mono JIT 匿名页（非 __TEXT 签名页
+           share=2/max=5），故放宽为 shared<=1；签名页(max=5 无 W)已被
+           max_protection & VM_PROT_WRITE 排除，绝不误碰。 */
         if (kr220 == KERN_SUCCESS && pg220 >= a220 && pg220 < a220 + sz220 &&
-            bi220.shared == 0 &&
+            bi220.shared <= 1 &&
             (bi220.max_protection & VM_PROT_EXECUTE) &&
             (bi220.max_protection & VM_PROT_WRITE)) {
             /* 真实 pc（ucontext，同 R210）；fault 地址与 pc 同页 = 取指 fault 铁证 */
@@ -2922,24 +2929,24 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 }
             } else if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                /* [R232] spin 上限 512->36000(≈3.6s)：与 mono 侧 R232 看门狗(卡窗>3s
-                   强制翻回R-X)对齐——spin 撑到看门狗出手即可恢复，绝不在窗口可被
-                   救回时转交 mono 崩进程。R231 真机曾 197 次 fault 卡 10s+。 */
-                if (n220 <= 36000) {
-                    if (g_logfp && (n220 == 1 || n220 % 4096 == 0)) {
-                        fprintf(g_logfp, "[R222] 取指fault spin 页=0x%lx pc=0x%lx prot=0x%x max=0x%x -> 等活跃窗口关闭/看门狗 (n=%d/36000)\n",
+                /* [R247] spin 上限 36000->2048(≈0.2s)：R246 真机 Mono.Cecil
+                   重型 JIT 下出现 14 个不同 JIT 页连续取指 fault（每页 n=1），
+                   长 spin 叠在大量并发编译上拖慢进度；0.2s 内窗口未关即主动
+                   翻回 R-X + 刷 icache，写线程若仍需写会走 [R225] 写fault
+                   放行路径重新翻 RW，不会静默写坏。 */
+                if (n220 <= 2048) {
+                    if (g_logfp && (n220 == 1 || n220 % 512 == 0)) {
+                        fprintf(g_logfp, "[R247] 取指fault spin 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d -> 等活跃窗口关闭 (n=%d/2048)\n",
                                 (unsigned long)pg220, (unsigned long)pc220,
-                                bi220.protection, bi220.max_protection, n220);
+                                bi220.protection, bi220.max_protection, bi220.shared, n220);
                         fflush(g_logfp);
                     }
                     struct timespec ts220 = {0, 100000};   /* 100us，async-signal-safe */
                     nanosleep(&ts220, NULL);
                     return;   /* CPU 重试取指；窗口关闭后成功 */
                 }
-                /* [R234] 窗口/页超时兜底：不再干等看门狗后直接崩进程，
-                   主动把 fault 页翻回 R-X + 刷 icache 后 return 令 CPU 重试取指。
-                   真窗口页 -> 恢复执行；非代码/全0页 -> 立即 SIGILL 暴露真凶，
-                   避免 36000 次同 pc spin 拖死 3.6s 并刷 14 万行噪声。 */
+                /* [R234/R247] 窗口/页超时兜底：主动把 fault 页翻回 R-X + 刷
+                   icache 后 return 令 CPU 重试取指，绝不转交 mono 崩进程。 */
                 int mr234 = vm_protect(mach_task_self(), (vm_address_t)pg220,
                                        (vm_size_t)ps220, FALSE,
                                        VM_PROT_READ | VM_PROT_EXECUTE);
@@ -2947,8 +2954,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     sys_icache_invalidate((void *)pg220, (size_t)ps220);
                 if (g_logfp) {
                     fprintf(g_logfp,
-                            "[R234] 取指spin超限(%d)≈3.6s -> 强制翻回R-X 页=0x%lx vm_protect=%d -> 重试取指\n",
-                            n220, (unsigned long)pg220, mr234);
+                            "[R247] 取指spin超限(%d)≈0.2s -> 强制翻回R-X 页=0x%lx share=%d vm_protect=%d -> 重试取指\n",
+                            n220, (unsigned long)pg220, bi220.shared, mr234);
                     fflush(g_logfp);
                 }
                 return;
@@ -4658,7 +4665,7 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][r147] 修法(0降级·跨版本/设备/iOS·只改Dobby源码patch·R146冻结保留)：DobbyCodePatch 写完跳板后新增 nebula_r147_ensure_rx——mach_vm_region_recurse 读回目标页当前 protection，若不含 VM_PROT_EXECUTE 则以 max_protection|VM_PROT_EXECUTE 强制恢复并打 [R147] 日志；正常含 X 则零操作。这是 inline hook『写完必须保证页可执行』的标准正确性保障，非绕过非降级。本地:语法 stub 编译、括号配平、插入点校验、锚点唯一全过。\n");
         hlog("[host][r147] 真机验收点：boot 出现本 banner；[R147] 若打 lost X 则证明根因命中；不再 SIGSEGV 于 XREF target；NOS NebulaLog.txt 开始写入；进 NOS 大厅 + 有背景音乐；PatchAll 保持 seq≈160。\n");
         hlog("[host][r148] ===== R148 0降级真修：arm64e execute-only 跳板页缺 R 致 ldr literal 数据读 SIGSEGV（R146冻结/R147补X 双证伪）=====\n");
-        hlog("[host][r148] 根因(真机BUILD=2ce90798铁证)：faulting PC 两次精确等于 Class_FromIl2CppType_Hook 的 detour target——R146 0x11668bafc=t0 0x11668BAFC、R147 0x1163bbafc=t0 0x1163BBAFC，低16位固定BAFC/90E4，ASLR只换高位；主线程Execute阶段、页有X(R147零lostX打点)。设备=Apple M4=arm64e(APRR/PAC)。反编译 Il2CppInterop: FindTargetMethod()=JumpTargets(il2cpp_class_from_il2cpp_type导出,false).Single()，把该导出thunk的B/BL目标(BAFC)当detour地址；Dobby ARM64跳板=ldr x17,[pc,#8];br x17;.quad target，第一条ldr从跳板内嵌literal读地址=数据读本页。R147只确保X、从不查R——remap/vm_protect恢复后页若变成execute-only(--X,无R)，执行跳板第一条ldr即SIGSEGV，faulting PC正好停在target入口。R146冻结(竞态)、R147补X(保护)均证伪。\n");
+        hlog("[host][r148] 根因(真机BUILD=2ce90798铁证)：faulting PC 两次精确等于 Class_FromIl2CppType_Hook 的 detour target——R146 0x11668bafc=t0 0x11668BAFC、R147 0x1163bbafc=t0 0x1163BBAFC，低16位固定BAFC/90E4，ASLR只换高位；主线程Execute阶段、页有X(R147零lostX打点)。设备=Apple M4(AU 二进制 arm64/ARM64_ALL, 无 PAC)。反编译 Il2CppInterop: FindTargetMethod()=JumpTargets(il2cpp_class_from_il2cpp_type导出,false).Single()，把该导出thunk的B/BL目标(BAFC)当detour地址；Dobby ARM64跳板=ldr x17,[pc,#8];br x17;.quad target，第一条ldr从跳板内嵌literal读地址=数据读本页。R147只确保X、从不查R——remap/vm_protect恢复后页若变成execute-only(--X,无R)，执行跳板第一条ldr即SIGSEGV，faulting PC正好停在target入口。R146冻结(竞态)、R147补X(保护)均证伪。\n");
         hlog("[host][r148] 修法(0降级·跨版本/设备/iOS·只改Dobby源码patch·R146冻结保留)：nebula_r147_ensure_rx 升级为 nebula_r148_ensure_rrx——(1)诊断:vm_read读回跳板前12字节+页完整R/W/X/max打[R148-DIAG]日志，一次定位；(2)真修:检测缺R或缺X，以max_protection|R|X强制mach_vm_protect恢复(失败回退max_protection)，inline hook跳板页必须同时R+X的标准正确性保障，非绕过非降级，正常RWX零操作。本地:语法stub编译PASS、括号配平37/37+209/209、R146冻结5处完整、ensure_rrx定义/调用各1。\n");
         hlog("[host][r148] 真机验收点：boot出现本banner；[R148-DIAG]打点看hook页prot与tramp字节(若prot=0x4且tramp首指令=ldr则根因命中)；[R148]若打lostR=1则自愈生效；不再SIGSEGV于Class_FromIl2CppType target；NOS NebulaLog.txt写入；进大厅+音乐；PatchAll保持seq≈160。\n");
         hlog("[host][r149] ===== R149 确凿代码真修：dual-map 别名嵌套致跳板写错页 + Dobby ERROR_LOG 打点通道证伪（R147/R148『零打点=证伪』方法论错误）=====\n");
@@ -5114,6 +5121,18 @@ static void *boot_thread_impl(void *arg) {
              " 直接构造等价 Il2CppReferenceArray<ParameterInfo>, 后续校验 IL 一字不改。"
              " 验收: [R246-DIAG] 无 NULL 打点, [R235-DIAG] getParameters=NONNULL, NebulaLoader 成功进 NOS 大厅+音乐。"
              " 0降级不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R247] ===== R246 真机 ConvertDelegate 已过 -> JIT 页 SIGBUS 自愈判据补 share=1 =====");
+        hlog("[host][R247] R246 真机 BUILD=a85b306: [R246-DIAG] 零 NULL, Loading [NebulaLoader 1.0.0],"
+             " Nebula.dll NebulaLogFile cctor-init 出现(历史最远点)。随后 Mono.Cecil 解析自定义特性"
+             " (SignatureWriter:WriteCustomAttributeEnumValue)触发连续 JIT 编译, 14 个 JIT 页"
+             " prot=0x3 max=0x7 X=0 size=0x40000 被 [R222] spin(n=1)自愈; 唯独末页 0x12fea4000"
+             " share=1 因 R222 判据 shared==0 漏网 -> 转交 mono SIGSEGV 崩。"
+             " 注: AU 二进制 arm64(ARM64_ALL,无PAC), 与 arm64e 无关。");
+        hlog("[host][R247] 修法: R222 自愈判据 shared==0 -> shared<=1(排除 __TEXT 签名页 share=2/max=5),"
+             " spin 上限 36000->2048(≈0.2s) 超时即主动 vm_protect 翻回 R-X + 刷 icache;"
+             " 写线程若仍需写走 [R225] 写fault 放行。0降级, 不碰 IPA/模组dll/PC 原生联机。"
+             " 验收: [R247] 自愈打点覆盖 share=1, 不再 SIGSEGV 于 Mono.Cecil, "
+             " NebulaLoader 加载成功, Time.get_time() 不 NRE, 进 NOS 大厅+音乐。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
