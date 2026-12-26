@@ -5133,6 +5133,16 @@ static void *boot_thread_impl(void *arg) {
              " 写线程若仍需写走 [R225] 写fault 放行。0降级, 不碰 IPA/模组dll/PC 原生联机。"
              " 验收: [R247] 自愈打点覆盖 share=1, 不再 SIGSEGV 于 Mono.Cecil, "
              " NebulaLoader 加载成功, Time.get_time() 不 NRE, 进 NOS 大厅+音乐。");
+        hlog("[host][R248] ===== R247 真机定位 R246_BuildParameters 非法 IL: ldnull;ret 返回 IntPtr =====");
+        hlog("[host][R248] R247 真机 BUILD=5ec2097f7185: Error loading [NebulaLoader 1.0.0] -> "
+             "System.InvalidProgramException: Invalid IL code in "
+             "Il2CppInterop.Runtime.DelegateSupport:R246_BuildParameters (intptr,int): IL_0176: ret。"
+             " 反编译证实 helper 返回类型 System.IntPtr(值类型/native int), 失败分支却用 ldnull(对象引用);ret,"
+             " mono JIT 校验器拒收 -> ConvertDelegate 直接挂, 后续 sceneLoaded 回调链断并触发全0 RW页 SIGBUS。");
+        hlog("[host][R248] 修法: patch_r246 失败分支改 ldc.i4.0;conv.i;ret(纯IL压native int 0, 零跨程序集引用),"
+             " VerifyStack 增 ret 栈深/值类型拒 ldnull 防回归; interop 指纹随内容变化自动重释放。"
+             " 验收: 无 InvalidProgramException, ConvertDelegate 成功, NebulaLoader 进 NOS 大厅+音乐。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

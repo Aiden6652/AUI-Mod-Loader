@@ -154,7 +154,18 @@ class PatchR246
                     push = cs.ReturnType.FullName == "System.Void" ? 0 : 1;
                     break;
                 }
-                case Code.Ret: continue;
+                case Code.Ret:
+                {
+                    if (body.Method.ReturnType.FullName != "System.Void" && d != 1)
+                        throw new Exception("ret 栈深 != 1 @ " + c);
+                    // [R248] 防回归：ldnull 是对象引用，不能作为值类型(如 IntPtr)返回值，
+                    // 否则 mono JIT 校验器抛 InvalidProgramException(at ret)。
+                    if (c.Previous != null && c.Previous.OpCode == OpCodes.Ldnull &&
+                        body.Method.ReturnType.IsValueType)
+                        throw new Exception("ret 前 ldnull 不能返回值类型 " +
+                                            body.Method.ReturnType.FullName + " @ " + c);
+                    continue;
+                }
                 default: throw new Exception("栈校验未覆盖 opcode: " + c.OpCode + " @ " + c);
             }
             int next = d - pop + push;
@@ -338,7 +349,11 @@ class PatchR246
         il.Emit(OpCodes.Ldloc, vArr);
         il.Emit(OpCodes.Ret);
         il.Append(retNull);
-        il.Emit(OpCodes.Ldnull);
+        // [R248] 返回类型是 IntPtr(值类型/native int)，不能 ldnull(对象引用)：
+        // mono JIT 校验器会在 ret 抛 InvalidProgramException(实测 IL_0176: ret)。
+        // 纯 IL 压 native int 0，零跨程序集引用，与正常分支栈类型一致。
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I);
         il.Emit(OpCodes.Ret);
 
         ds.Methods.Add(helper);
