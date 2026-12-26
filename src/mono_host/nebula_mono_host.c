@@ -2679,6 +2679,9 @@ static void neb_install_trap(void)
 static struct sigaction g_r158_old_segv;
 static struct sigaction g_r158_old_bus;
 static int g_r158_chain_installed = 0;
+/* [R251] host 取指 fault 读 mono 侧窗口状态：weak 引用，同 dylib 内静态链直接解析；
+   桌面 CI 不链 mono 静态库时为 NULL，自动退回 R249 策略，零链接依赖。 */
+extern int nebula_mono_wx_window_open(void) __attribute__((weak));
 
 /* [R220] SIGBUS 页级自愈按页节流表：同一页短时间内自愈过多判定为乒乓，放弃。
    demand-zero，signal handler 内用 __sync 原语访问。 */
@@ -2968,25 +2971,47 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 }
             } else if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                /* [R249] R248 真机证伪「spin 等窗口关闭」：3 个 JIT 页各 spin
-                   (n=1,100us) 后同一 PC 立即再 fault，窗口在 Mono.Cecil 重型
-                   并发编译下持续开着；execute 线程与 write 线程同处窗口时 spin
-                   永远等不到窗口关闭，最终后台线程栈页取指崩。
-                   改为首次取指 fault 即主动 vm_protect 翻回 R-X + 刷 icache
-                   + return 令 CPU 重试取指；写线程若仍需写，走 [R225] 写fault
-                   放行重新翻 RW（上限提到 4096），双方交替推进不死锁。
-                   每页上限 512 次，超限视为真坏页转交 mono 暴露现场。 */
+                /* [R251] 消乒乓真修：R249 首次即翻回 R-X 与 mono enable_write 形成
+                   RW/R-X 乒乓(同 PC fault 13 次)；R250 per-thread TLS 在
+                   mono_jit_init 多线程早期不配对 -> 页停留 RW 无 X, 不到 1s 裸崩。
+                   R251 回退进程级窗口，取指 fault 时先看 mono 窗口是否仍开着：
+                   开着就 spin 等 mono disable_write 自己翻回 R-X，绝不中途抢翻；
+                   窗口关后若已 R-X 直接重试(0 次主动翻页)，超时才主动翻回兜底。 */
                 if (n220 <= 512) {
-                    int mr249 = vm_protect(mach_task_self(), (vm_address_t)pg220,
+                    int win_open = nebula_mono_wx_window_open ? nebula_mono_wx_window_open() : 0;
+                    int waited = 0;
+                    while (win_open && waited < 2048) {
+                        struct timespec ts251 = {0, 100000};
+                        nanosleep(&ts251, NULL);
+                        waited++;
+                        win_open = nebula_mono_wx_window_open();
+                    }
+                    int need_flip = 1;
+                    if (!win_open) {
+                        vm_address_t a251 = pg220;
+                        vm_size_t s251 = 0;
+                        vm_region_basic_info_data_64_t b251;
+                        mach_msg_type_number_t c251 = VM_REGION_BASIC_INFO_COUNT_64;
+                        mach_port_t o251 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &a251, &s251,
+                                         VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b251,
+                                         &c251, &o251) == KERN_SUCCESS &&
+                            (b251.protection & VM_PROT_EXECUTE))
+                            need_flip = 0;
+                    }
+                    int mr249 = KERN_SUCCESS;
+                    if (need_flip) {
+                        mr249 = vm_protect(mach_task_self(), (vm_address_t)pg220,
                                            (vm_size_t)ps220, FALSE,
                                            VM_PROT_READ | VM_PROT_EXECUTE);
-                    if (mr249 == KERN_SUCCESS)
-                        sys_icache_invalidate((void *)pg220, (size_t)ps220);
-                    if (g_logfp && (n220 <= 4 || n220 % 64 == 0)) {
-                        fprintf(g_logfp, "[R250] 取指fault 主动翻回R-X 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d vm_protect=%d (n=%d/512)\n",
+                        if (mr249 == KERN_SUCCESS)
+                            sys_icache_invalidate((void *)pg220, (size_t)ps220);
+                    }
+                    if (g_logfp && (n220 <= 4 || n220 % 64 == 0 || waited > 0)) {
+                        fprintf(g_logfp, "[R251] 取指fault 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d win=%d wait=%d flip=%d mr=%d (n=%d/512)\n",
                                 (unsigned long)pg220, (unsigned long)pc220,
                                 bi220.protection, bi220.max_protection, bi220.shared,
-                                mr249, n220);
+                                win_open, waited, need_flip, mr249, n220);
                         fflush(g_logfp);
                     }
                     return;
@@ -5205,6 +5230,19 @@ static void *boot_thread_impl(void *arg) {
              " 看门狗改读全局 rwed_global 残留计数兜底。host 侧 [R250] 补栈页取指现场取证"
              " (LR机器码 / x16内存 / dladdr image), 一次定死确定性跳栈来源。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R251] ===== R250 真机 <1s 裸崩在 mono_jit_init -> 回退进程级窗口 + host 等窗口关闭消乒乓 =====");
+        hlog("[host][R251] R250 真机 BUILD=e1fa378: mono_jit_init -> mini_init -> mono_runtime_init_checked"
+             " -> create_exception_two_strings -> mono_jit_runtime_invoke SIGSEGV; PC=0x10a912c10"
+             " 指令可读且为合法 arm64 序言(stp x29,x30), 执行却 SIGSEGV => JIT 页停在 RW 无 X。"
+             " host 自愈链在 mono_jit_init 之后才装, 故 0 条 [R250] 打点、裸崩。");
+        hlog("[host][R251] 根因: R250 把 neb_wx_wc/act/rwed 改 __thread, 而 mono-codeman 的"
+             " enable/disable_write 存在跨线程不配对(脚本第十九轮注释即为此改进程级计数),"
+             " 线程 A 翻 RW 后线程 B disable 不翻回 -> 页留 RW 无 X, 多线程 mono_jit_init 早期必崩。");
+        hlog("[host][R251] 修法: ①mono 侧回退 R249 进程级全局窗口(CACHE_VERSION 48), 导出"
+             " nebula_mono_wx_window_open(); ②host 取指 fault 时窗口开着则 spin 等 mono"
+             " disable_write 自己翻回 R-X(最多 0.2s), 窗口关后已 R-X 直接重试(0 主动翻页),"
+             " 超时才主动翻回兜底 —— 消除 R249 的 RW/R-X 乒乓且不重蹈 R250 早崩;"
+             " ③保留 [R250] 栈页取指现场取证。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
