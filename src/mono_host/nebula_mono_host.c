@@ -2925,7 +2925,42 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     }
             }
             if (stack_page234) {
+                /* [R250] 一次性现场取证：R235/R236/R248/R249 四轮原生栈 ASLR 差值固定
+                   0x46c000、LR VMA 固定 0x246a2c(madd, 非合法返回地址)、PC-SP 固定 0x12c0、
+                   x17==PC，说明是确定性 PC+LR 上下文破坏而非偶发竞态。此处用 vm_read_overwrite
+                   安全读 LR 机器码与 x16 内存，并打 dladdr image，一次定死跳栈来源。 */
                 if (g_logfp) {
+                    uintptr_t lr250 = 0, x16250 = 0, x17250 = 0;
+#ifdef __arm64__
+                    if (ucv) {
+                        lr250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
+                        x16250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[16];
+                        x17250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
+                    }
+#endif
+                    fprintf(g_logfp,
+                            "[R250] 栈页取指现场 PC=0x%lx SP=0x%lx LR=0x%lx x16=0x%lx x17=0x%lx tid=%p\n",
+                            (unsigned long)pc220, (unsigned long)sp234, (unsigned long)lr250,
+                            (unsigned long)x16250, (unsigned long)x17250, (void *)pthread_self());
+                    uint32_t ins250[2] = {0, 0};
+                    mach_msg_type_number_t rd250 = 0;
+                    if (lr250 && vm_read_overwrite(mach_task_self(), (vm_address_t)lr250, 8,
+                                                   (vm_address_t)ins250, &rd250) == KERN_SUCCESS && rd250 == 8)
+                        fprintf(g_logfp, "[R250] LR机器码=0x%08x 0x%08x\n", ins250[0], ins250[1]);
+                    if (x16250) {
+                        uint64_t mem250[4] = {0};
+                        mach_msg_type_number_t rm250 = 0;
+                        if (vm_read_overwrite(mach_task_self(), (vm_address_t)x16250, 32,
+                                              (vm_address_t)mem250, &rm250) == KERN_SUCCESS && rm250 == 32)
+                            fprintf(g_logfp, "[R250] x16内存=%016lx %016lx %016lx %016lx\n",
+                                    (unsigned long)mem250[0], (unsigned long)mem250[1],
+                                    (unsigned long)mem250[2], (unsigned long)mem250[3]);
+                    }
+                    Dl_info di250;
+                    if (lr250 && dladdr((void *)lr250, &di250) && di250.dli_fname)
+                        fprintf(g_logfp, "[R250] LR image=%s base=0x%lx sym=%s\n",
+                                di250.dli_fname, (unsigned long)di250.dli_fbase,
+                                di250.dli_sname ? di250.dli_sname : "?");
                     fprintf(g_logfp,
                             "[R234] 栈页取指(PC=0x%lx SP=0x%lx 同页,非W^X窗口) -> 野函数指针/栈破坏, 不spin转交mono\n",
                             (unsigned long)pc220, (unsigned long)sp234);
@@ -2947,8 +2982,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                            VM_PROT_READ | VM_PROT_EXECUTE);
                     if (mr249 == KERN_SUCCESS)
                         sys_icache_invalidate((void *)pg220, (size_t)ps220);
-                    if (g_logfp && (n220 == 1 || n220 % 64 == 0)) {
-                        fprintf(g_logfp, "[R249] 取指fault 主动翻回R-X 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d vm_protect=%d (n=%d/512)\n",
+                    if (g_logfp && (n220 <= 4 || n220 % 64 == 0)) {
+                        fprintf(g_logfp, "[R250] 取指fault 主动翻回R-X 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d vm_protect=%d (n=%d/512)\n",
                                 (unsigned long)pg220, (unsigned long)pc220,
                                 bi220.protection, bi220.max_protection, bi220.shared,
                                 mr249, n220);
@@ -5156,6 +5191,19 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R249] 修法: 取指 fault 首次即主动 vm_protect 翻回 R-X + sys_icache_invalidate + return,"
              " 不再 spin 空等窗口(每页上限512); 写线程续写走 [R225] 写fault放行(上限256->4096)翻 RW,"
              " 双方交替推进; 另修 16 槽复用时未重置计数导致新页继承旧页计数的隐患。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R250] ===== R249 真机定位 W^X 进程级共享窗口乒乓 -> mono 侧 per-thread TLS 窗口 ===== ");
+        hlog("[host][R250] R249 真机: 4 个 JIT 页(0x308210000/0x34680c000/0x333fd8000/0x333fdc000)"
+             " 首次 [R249] vm_protect=0 自愈成功, 但相同 PC 反复 fault 13 次(被 n%64 节流);"
+             " 最终仍崩在与 R235/R236 完全相同的确定性坏链: LR VMA=0x246a2c(madd, 非合法返回地址),"
+             " PC-SP=0x12c0, x17==PC, PC全0, 栈页偏移 0x3790。");
+        hlog("[host][R250] 根因: mono-mmap.c 的 neb_wx_wc / act_addr / rwed_addr 全是进程级共享全局变量,"
+             " 并发编译时线程 A 的 enable_write 翻 RW 影响线程 B 的页; act 窗口空/溢出时全局回退翻全部"
+             " 登记 JIT 页, 与 host [R249] 即时翻回 R-X 形成 RW/R-X 乒乓。");
+        hlog("[host][R250] 修法: build_mono_ios.sh CACHE_VERSION 47 —— wc/act/rwed 全改 __thread 每线程独立,"
+             " 同线程嵌套计数语义不变; 严禁全局回退翻 RW(窗口空时靠 host 写fault逐页兜底);"
+             " 看门狗改读全局 rwed_global 残留计数兜底。host 侧 [R250] 补栈页取指现场取证"
+             " (LR机器码 / x16内存 / dladdr image), 一次定死确定性跳栈来源。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
