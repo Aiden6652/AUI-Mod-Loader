@@ -2918,7 +2918,11 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 if (__sync_add_and_fetch(&g_r220_pages[i], 0) == key220) { slot220 = i; break; }
             if (slot220 < 0) {
                 for (int i = 0; i < 16; i++)
-                    if (__sync_bool_compare_and_swap(&g_r220_pages[i], 0, key220)) { slot220 = i; break; }
+                    if (__sync_bool_compare_and_swap(&g_r220_pages[i], 0, key220)) {
+                        /* [R249] 槽复用时计数必须归零，否则新页继承旧页计数直接超限 */
+                        __sync_lock_test_and_set(&g_r220_counts[i], 0);
+                        slot220 = i; break;
+                    }
             }
             if (stack_page234) {
                 if (g_logfp) {
@@ -2929,36 +2933,35 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 }
             } else if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                /* [R247] spin 上限 36000->2048(≈0.2s)：R246 真机 Mono.Cecil
-                   重型 JIT 下出现 14 个不同 JIT 页连续取指 fault（每页 n=1），
-                   长 spin 叠在大量并发编译上拖慢进度；0.2s 内窗口未关即主动
-                   翻回 R-X + 刷 icache，写线程若仍需写会走 [R225] 写fault
-                   放行路径重新翻 RW，不会静默写坏。 */
-                if (n220 <= 2048) {
-                    if (g_logfp && (n220 == 1 || n220 % 512 == 0)) {
-                        fprintf(g_logfp, "[R247] 取指fault spin 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d -> 等活跃窗口关闭 (n=%d/2048)\n",
+                /* [R249] R248 真机证伪「spin 等窗口关闭」：3 个 JIT 页各 spin
+                   (n=1,100us) 后同一 PC 立即再 fault，窗口在 Mono.Cecil 重型
+                   并发编译下持续开着；execute 线程与 write 线程同处窗口时 spin
+                   永远等不到窗口关闭，最终后台线程栈页取指崩。
+                   改为首次取指 fault 即主动 vm_protect 翻回 R-X + 刷 icache
+                   + return 令 CPU 重试取指；写线程若仍需写，走 [R225] 写fault
+                   放行重新翻 RW（上限提到 4096），双方交替推进不死锁。
+                   每页上限 512 次，超限视为真坏页转交 mono 暴露现场。 */
+                if (n220 <= 512) {
+                    int mr249 = vm_protect(mach_task_self(), (vm_address_t)pg220,
+                                           (vm_size_t)ps220, FALSE,
+                                           VM_PROT_READ | VM_PROT_EXECUTE);
+                    if (mr249 == KERN_SUCCESS)
+                        sys_icache_invalidate((void *)pg220, (size_t)ps220);
+                    if (g_logfp && (n220 == 1 || n220 % 64 == 0)) {
+                        fprintf(g_logfp, "[R249] 取指fault 主动翻回R-X 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d vm_protect=%d (n=%d/512)\n",
                                 (unsigned long)pg220, (unsigned long)pc220,
-                                bi220.protection, bi220.max_protection, bi220.shared, n220);
+                                bi220.protection, bi220.max_protection, bi220.shared,
+                                mr249, n220);
                         fflush(g_logfp);
                     }
-                    struct timespec ts220 = {0, 100000};   /* 100us，async-signal-safe */
-                    nanosleep(&ts220, NULL);
-                    return;   /* CPU 重试取指；窗口关闭后成功 */
+                    return;
                 }
-                /* [R234/R247] 窗口/页超时兜底：主动把 fault 页翻回 R-X + 刷
-                   icache 后 return 令 CPU 重试取指，绝不转交 mono 崩进程。 */
-                int mr234 = vm_protect(mach_task_self(), (vm_address_t)pg220,
-                                       (vm_size_t)ps220, FALSE,
-                                       VM_PROT_READ | VM_PROT_EXECUTE);
-                if (mr234 == KERN_SUCCESS)
-                    sys_icache_invalidate((void *)pg220, (size_t)ps220);
                 if (g_logfp) {
                     fprintf(g_logfp,
-                            "[R247] 取指spin超限(%d)≈0.2s -> 强制翻回R-X 页=0x%lx share=%d vm_protect=%d -> 重试取指\n",
-                            n220, (unsigned long)pg220, bi220.shared, mr234);
+                            "[R249] 取指fault 超512次放弃自愈 页=0x%lx pc=0x%lx share=%d -> 转交mono\n",
+                            (unsigned long)pg220, (unsigned long)pc220, bi220.shared);
                     fflush(g_logfp);
                 }
-                return;
             } else if (slot220 >= 0 && sig == SIGSEGV) {
                 /* 数据 fault：ESR 判定是否写 */
                 unsigned esr220 = 0;
@@ -2971,24 +2974,25 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 if (is_write && !(bi220.protection & VM_PROT_WRITE) &&
                     (bi220.protection & VM_PROT_EXECUTE)) {
                     int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
-                    /* [R232] 上限 16->256：mono 看门狗强制翻回 R-X 后，写线程的后续
-                       写全部走本放行路径（每页一次翻 RW 后同页不再 fault，但多次
-                       强关 x 多页需要余量）。野指针写风暴仍会被 256 上限拦下。 */
-                    if (n220 <= 256) {
+                    /* [R249] 上限 256->4096：R249 取指 fault 首次即主动翻回 R-X，
+                       与写线程形成 RW/R-X 乒乓，写线程每次续写都需经本路径重新翻 RW。
+                       4096 次足够支撑 Mono.Cecil 重型编译的同页反复写；真野指针写
+                       风暴仍会被上限拦下转交 mono。 */
+                    if (n220 <= 4096) {
                         /* [R225] 兜底：漏登记的写路径 —— 直接翻 RW + return 让写继续。
                            不再调 mono 内部 set_active（跨模块符号导致桌面 CI 断链；
                            该页若属 codeman 分配本就在 act 集合，disable_write 会翻回 R-X）。 */
                         vm_protect(mach_task_self(), pg220, (vm_size_t)ps220, FALSE,
                                    VM_PROT_READ | VM_PROT_WRITE);
-                        if (g_logfp && (n220 == 1 || n220 % 32 == 0)) {
-                            fprintf(g_logfp, "[R225] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> RW重写 (n=%d/256)\n",
+                        if (g_logfp && (n220 == 1 || n220 % 256 == 0)) {
+                            fprintf(g_logfp, "[R249] 写fault放行 页=0x%lx esr=0x%08x prot=0x%x -> RW重写 (n=%d/4096)\n",
                                     (unsigned long)pg220, esr220, bi220.protection, n220);
                             fflush(g_logfp);
                         }
                         return;
                     }
                     if (g_logfp) {
-                        fprintf(g_logfp, "[R222] 页=0x%lx 写fault超限(%d/256)疑似野指针写, 转交mono\n",
+                        fprintf(g_logfp, "[R249] 页=0x%lx 写fault超限(%d/4096)疑似野指针写, 转交mono\n",
                                 (unsigned long)pg220, n220);
                         fflush(g_logfp);
                     }
@@ -5142,6 +5146,16 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R248] 修法: patch_r246 失败分支改 ldc.i4.0;conv.i;ret(纯IL压native int 0, 零跨程序集引用),"
              " VerifyStack 增 ret 栈深/值类型拒 ldnull 防回归; interop 指纹随内容变化自动重释放。"
              " 验收: 无 InvalidProgramException, ConvertDelegate 成功, NebulaLoader 进 NOS 大厅+音乐。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R249] ===== R248 真机 getParameters=NONNULL 已过 -> W^X 取指改即时翻回R-X ===== ");
+        hlog("[host][R249] R248 真机 BUILD=65ac5c574d94: InvalidProgramException 消失, "
+             "[R235-DIAG] getParameters=NONNULL 首次出现, ConvertDelegate 成功。但 3 个 JIT 页"
+             " (0x102744000/0x165ef0000/0x334f60000) 各 [R247] spin(n=1,100us) 后同 PC 立即再 fault,"
+             " 窗口在 Mono.Cecil 重型并发编译下持续开着; 最终后台线程栈页取指"
+             " (0x346990000 size=0x108000, PC全0, [R234]) 崩。");
+        hlog("[host][R249] 修法: 取指 fault 首次即主动 vm_protect 翻回 R-X + sys_icache_invalidate + return,"
+             " 不再 spin 空等窗口(每页上限512); 写线程续写走 [R225] 写fault放行(上限256->4096)翻 RW,"
+             " 双方交替推进; 另修 16 槽复用时未重置计数导致新页继承旧页计数的隐患。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
