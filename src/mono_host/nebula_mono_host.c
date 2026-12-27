@@ -5243,6 +5243,13 @@ static void *boot_thread_impl(void *arg) {
              " disable_write 自己翻回 R-X(最多 0.2s), 窗口关后已 R-X 直接重试(0 主动翻页),"
              " 超时才主动翻回兜底 —— 消除 R249 的 RW/R-X 乒乓且不重蹈 R250 早崩;"
              " ③保留 [R250] 栈页取指现场取证。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R252] ===== R251 真机 PatchAll 跑满 seq=339 / getParameters=NONNULL -> 修 ClassImpl=NULL 致 ParameterInfo[] 元素全 null =====");
+        hlog("[host][R252] R251 真机 BUILD=9089df854: [R235-DIAG] getParameters=NONNULL 但 Error loading [NebulaLoader]"
+             " 仍 NRE at DelegateSupport.ConvertDelegate[UnityAction`2]; [R246-DIAG] ClassImpl=NULL 导致"
+             " R246_BuildParameters 跳过填充, 返回数组元素全 null -> IL_022f get_ParameterType() NRE。");
+        hlog("[host][R252] 修法: patch_r246 增 il2cpp_class_get_fields 元数据遍历按名找 ClassImpl +"
+             " il2cpp_field_get_offset 真实偏移写入; 仍失败则硬写 arm64 IL2CPP ParameterInfo 首引用字段"
+             " 偏移 0x18 兜底, 并打真实类名/字段数/偏移诊断。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

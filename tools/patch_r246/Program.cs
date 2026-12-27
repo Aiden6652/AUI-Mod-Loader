@@ -24,6 +24,9 @@ class PatchR246
     static TypeReference iirType, tIntPtr, tUInt32, tVoid, tString, retArrayType;
     static MethodReference mGetMethodByName, mGetParamCount, mGetParam, mTypeGetObject;
     static MethodReference mGetIl2CppClass, mArrayNew, mObjectNew, mFieldFromName, mFieldSetValueObject;
+    // [R252] iOS 上 il2cpp_class_get_field_from_name 返回 0 时的 metadata 遍历兜底
+    static MethodReference mClassGetFields, mClassNumFields, mClassName_, mFieldGetName_, mFieldGetOffset;
+    static MethodReference mStrEq, writeLineObj;
     static MethodReference poolGetGeneric;
     static MethodReference writeLine;
     static int s_patched;
@@ -69,6 +72,13 @@ class PatchR246
         mObjectNew = api("il2cpp_object_new", 1);
         mFieldFromName = api("il2cpp_class_get_field_from_name", 2);
         mFieldSetValueObject = api("il2cpp_field_set_value_object", 3);
+        mClassGetFields = api("il2cpp_class_get_fields", 2);
+        mClassNumFields = api("il2cpp_class_num_fields", 1);
+        mClassName_ = api("il2cpp_class_get_name_", 1);
+        mFieldGetName_ = api("il2cpp_field_get_name_", 1);
+        mFieldGetOffset = api("il2cpp_field_get_offset", 1);
+        mStrEq = mod.ImportReference(typeof(string).GetMethod("op_Equality", new[] { typeof(string), typeof(string) }));
+        writeLineObj = mod.ImportReference(typeof(Console).GetMethod("WriteLine", new[] { typeof(object) }));
 
         var pool = mod.GetTypes().FirstOrDefault(t => t.FullName == "Il2CppInterop.Runtime.Runtime.Il2CppObjectPool");
         var getDef = pool?.Methods.FirstOrDefault(m => m.Name == "Get" && m.HasGenericParameters && m.Parameters.Count == 1);
@@ -222,7 +232,15 @@ class PatchR246
         var vTypeObj = new VariableDefinition(tIntPtr);
         var vPInfo = new VariableDefinition(tIntPtr);
         var vField = new VariableDefinition(tIntPtr);
-        foreach (var v in new[] { vM, vN, vCls, vArr, vData, vI, vPt, vTypeObj, vPInfo, vField })
+        // [R252] metadata 遍历兜底 locals
+        var vIter = new VariableDefinition(tIntPtr);
+        var vField2 = new VariableDefinition(tIntPtr);
+        var vFName = new VariableDefinition(mod.TypeSystem.String);
+        var vClsName = new VariableDefinition(mod.TypeSystem.String);
+        var vNumFields = new VariableDefinition(tUInt32);
+        var vOff = new VariableDefinition(tUInt32);
+        foreach (var v in new[] { vM, vN, vCls, vArr, vData, vI, vPt, vTypeObj, vPInfo, vField,
+                                  vIter, vField2, vFName, vClsName, vNumFields, vOff })
             helper.Body.Variables.Add(v);
 
         var il = helper.Body.GetILProcessor();
@@ -233,6 +251,10 @@ class PatchR246
         var ptOk = il.Create(OpCodes.Nop);
         var toOk = il.Create(OpCodes.Nop);
         var fldOk = il.Create(OpCodes.Nop);
+        var fldLoop = il.Create(OpCodes.Nop);
+        var fldFound = il.Create(OpCodes.Nop);
+        var fldFallback = il.Create(OpCodes.Nop);
+        var writeElem = il.Create(OpCodes.Nop);
         var next = il.Create(OpCodes.Nop);
         var done = il.Create(OpCodes.Nop);
         var retNull = il.Create(OpCodes.Nop);
@@ -313,21 +335,80 @@ class PatchR246
         il.Emit(OpCodes.Ldloc, vCls);
         il.Emit(OpCodes.Call, mObjectNew);
         il.Emit(OpCodes.Stloc, vPInfo);
+        // [R252] R251 真机 [R246-DIAG] ClassImpl=NULL -> 数组元素全 null ->
+        // ConvertDelegate IL_022f get_ParameterType() NRE。iOS 上
+        // il2cpp_class_get_field_from_name 返回 0，改走 il2cpp_class_get_fields
+        // 元数据遍历按名匹配(ClassImpl)，再用真实 field 偏移写入；仍拿不到则
+        // 硬写 arm64 IL2CPP ParameterInfo 首引用字段偏移 0x18 兜底并打全诊断。
         il.Emit(OpCodes.Ldloc, vCls);
         il.Emit(OpCodes.Ldstr, "ClassImpl");
         il.Emit(OpCodes.Call, mFieldFromName);
         il.Emit(OpCodes.Stloc, vField);
         il.Emit(OpCodes.Ldloc, vField);
         il.Emit(OpCodes.Brtrue, fldOk);
-        Diag(il, "ClassImpl=NULL");
-        il.Emit(OpCodes.Br, next);
-        il.Append(fldOk);
+        Diag(il, "ClassImpl=NULL -> [R252] fields fallback");
+        // 打真实类名与字段数，一次定死是类名错还是字段被 strip
+        il.Emit(OpCodes.Ldloc, vCls);
+        il.Emit(OpCodes.Call, mClassName_);
+        il.Emit(OpCodes.Stloc, vClsName);
+        il.Emit(OpCodes.Ldloc, vClsName);
+        il.Emit(OpCodes.Call, writeLine);
+        il.Emit(OpCodes.Ldloc, vCls);
+        il.Emit(OpCodes.Call, mClassNumFields);
+        il.Emit(OpCodes.Stloc, vNumFields);
+        il.Emit(OpCodes.Ldloc, vNumFields);
+        il.Emit(OpCodes.Box, tUInt32);
+        il.Emit(OpCodes.Call, writeLineObj);
+        // iter = 0; while ((f = il2cpp_class_get_fields(cls, ref iter)) != 0) ...
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I);
+        il.Emit(OpCodes.Stloc, vIter);
+        il.Append(fldLoop);
+        il.Emit(OpCodes.Ldloc, vCls);
+        il.Emit(OpCodes.Ldloca, vIter);
+        il.Emit(OpCodes.Call, mClassGetFields);
+        il.Emit(OpCodes.Stloc, vField2);
+        il.Emit(OpCodes.Ldloc, vField2);
+        il.Emit(OpCodes.Brfalse, fldFallback);
+        il.Emit(OpCodes.Ldloc, vField2);
+        il.Emit(OpCodes.Call, mFieldGetName_);
+        il.Emit(OpCodes.Stloc, vFName);
+        il.Emit(OpCodes.Ldloc, vFName);
+        il.Emit(OpCodes.Ldstr, "ClassImpl");
+        il.Emit(OpCodes.Call, mStrEq);
+        il.Emit(OpCodes.Brtrue, fldFound);
+        il.Emit(OpCodes.Br, fldLoop);
 
+        il.Append(fldFound);
+        il.Emit(OpCodes.Ldloc, vField2);
+        il.Emit(OpCodes.Call, mFieldGetOffset);
+        il.Emit(OpCodes.Stloc, vOff);
+        il.Emit(OpCodes.Ldloc, vOff);
+        il.Emit(OpCodes.Box, tUInt32);
+        il.Emit(OpCodes.Call, writeLineObj);
+        il.Emit(OpCodes.Ldloc, vField2);
+        il.Emit(OpCodes.Ldloc, vPInfo);
+        il.Emit(OpCodes.Ldloc, vTypeObj);
+        il.Emit(OpCodes.Call, mFieldSetValueObject);
+        il.Emit(OpCodes.Br, writeElem);
+
+        il.Append(fldFallback);
+        Diag(il, "[R252] fields=NULL -> direct write off=0x18");
+        il.Emit(OpCodes.Ldloc, vPInfo);
+        il.Emit(OpCodes.Conv_I);
+        il.Emit(OpCodes.Ldc_I4, 0x18);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldloc, vTypeObj);
+        il.Emit(OpCodes.Stind_I);
+        il.Emit(OpCodes.Br, writeElem);
+
+        il.Append(fldOk);
         il.Emit(OpCodes.Ldloc, vField);
         il.Emit(OpCodes.Ldloc, vPInfo);
         il.Emit(OpCodes.Ldloc, vTypeObj);
         il.Emit(OpCodes.Call, mFieldSetValueObject);
 
+        il.Append(writeElem);
         // *(IntPtr*)(dataPtr + (i << 3)) = pInfo
         il.Emit(OpCodes.Ldloc, vData);
         il.Emit(OpCodes.Ldloc, vI);
