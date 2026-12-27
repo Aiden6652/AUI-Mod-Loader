@@ -2932,24 +2932,25 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                    0x46c000、LR VMA 固定 0x246a2c(madd, 非合法返回地址)、PC-SP 固定 0x12c0、
                    x17==PC，说明是确定性 PC+LR 上下文破坏而非偶发竞态。此处用 vm_read_overwrite
                    安全读 LR 机器码与 x16 内存，并打 dladdr image，一次定死跳栈来源。 */
-                if (g_logfp) {
-                    uintptr_t lr250 = 0, x16250 = 0, x17250 = 0;
+                uintptr_t lr250 = 0, x16250 = 0, x17250 = 0;
 #ifdef __arm64__
-                    if (ucv) {
-                        lr250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
-                        x16250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[16];
-                        x17250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
-                    }
+                if (ucv) {
+                    lr250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
+                    x16250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[16];
+                    x17250 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
+                }
 #endif
+                if (g_logfp) {
                     fprintf(g_logfp,
                             "[R250] 栈页取指现场 PC=0x%lx SP=0x%lx LR=0x%lx x16=0x%lx x17=0x%lx tid=%p\n",
                             (unsigned long)pc220, (unsigned long)sp234, (unsigned long)lr250,
                             (unsigned long)x16250, (unsigned long)x17250, (void *)pthread_self());
-                    uint32_t ins250[2] = {0, 0};
+                    uint32_t ins250[6] = {0, 0, 0, 0, 0, 0};
                     mach_msg_type_number_t rd250 = 0;
-                    if (lr250 && vm_read_overwrite(mach_task_self(), (vm_address_t)lr250, 8,
-                                                   (vm_address_t)ins250, &rd250) == KERN_SUCCESS && rd250 == 8)
-                        fprintf(g_logfp, "[R250] LR机器码=0x%08x 0x%08x\n", ins250[0], ins250[1]);
+                    if (lr250 >= 16 && vm_read_overwrite(mach_task_self(), (vm_address_t)(lr250 - 16), 24,
+                                                         (vm_address_t)ins250, &rd250) == KERN_SUCCESS && rd250 == 24)
+                        fprintf(g_logfp, "[R250] LR-16机器码=0x%08x 0x%08x 0x%08x | LR机器码=0x%08x 0x%08x\n",
+                                ins250[0], ins250[1], ins250[2], ins250[3], ins250[4]);
                     if (x16250) {
                         uint64_t mem250[4] = {0};
                         mach_msg_type_number_t rm250 = 0;
@@ -2958,17 +2959,69 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                             fprintf(g_logfp, "[R250] x16内存=%016lx %016lx %016lx %016lx\n",
                                     (unsigned long)mem250[0], (unsigned long)mem250[1],
                                     (unsigned long)mem250[2], (unsigned long)mem250[3]);
+                        /* [R253] x16=pthread_t(栈页基址), PC-x16=0x790；读 x16+0x780 定位 x17 来源 */
+                        uint64_t mem253[4] = {0};
+                        mach_msg_type_number_t rm253 = 0;
+                        if (vm_read_overwrite(mach_task_self(), (vm_address_t)(x16250 + 0x780), 32,
+                                              (vm_address_t)mem253, &rm253) == KERN_SUCCESS && rm253 == 32)
+                            fprintf(g_logfp, "[R253] x16+0x780内存=%016lx %016lx %016lx %016lx\n",
+                                    (unsigned long)mem253[0], (unsigned long)mem253[1],
+                                    (unsigned long)mem253[2], (unsigned long)mem253[3]);
                     }
                     Dl_info di250;
                     if (lr250 && dladdr((void *)lr250, &di250) && di250.dli_fname)
                         fprintf(g_logfp, "[R250] LR image=%s base=0x%lx sym=%s\n",
                                 di250.dli_fname, (unsigned long)di250.dli_fbase,
                                 di250.dli_sname ? di250.dli_sname : "?");
+                    fflush(g_logfp);
+                }
+                /* [R253] 最大概率真修：R252 真机铁证 LR=0x11684ea2c 机器码
+                   f9405668(ldr x8,[x19,#0xad0]) / f9000100(str x0,[x8])，
+                   即 mono_class_get_checked 尾部写缓存；x0=合法 MonoClass*、
+                   x19=合法 Il2Cpp 对象，唯独 PC 被一道坏间接跳转送到栈页全0区。
+                   把 ucontext PC 恢复到 LR，令 CPU 从写缓存正常续跑，跳过坏跳转；
+                   严格护栏：LR 命中 UnityFramework/libnebula 可执行段、PC 处全0、
+                   每线程上限 8 次，超限仍转交 mono 暴露现场。 */
+                int r253_ok = 0;
+                if (ucv && lr250) {
+                    static __thread int r253_rescues = 0;
+                    Dl_info di253;
+                    if (r253_rescues < 8 && dladdr((void *)lr250, &di253) && di253.dli_fname &&
+                        (strstr(di253.dli_fname, "UnityFramework") ||
+                         strstr(di253.dli_fname, "libnebula_standard"))) {
+                        vm_address_t a253 = (vm_address_t)lr250;
+                        vm_size_t s253 = 0;
+                        vm_region_basic_info_data_64_t b253;
+                        mach_msg_type_number_t c253 = VM_REGION_BASIC_INFO_COUNT_64;
+                        mach_port_t o253 = MACH_PORT_NULL;
+                        uint32_t pcins253 = 1;
+                        mach_msg_type_number_t rp253 = 0;
+                        if (vm_region_64(mach_task_self(), &a253, &s253, VM_REGION_BASIC_INFO_64,
+                                         (vm_region_info_t)&b253, &c253, &o253) == KERN_SUCCESS &&
+                            lr250 >= a253 && lr250 < a253 + s253 &&
+                            (b253.protection & VM_PROT_EXECUTE) &&
+                            vm_read_overwrite(mach_task_self(), (vm_address_t)pc220, 4,
+                                              (vm_address_t)&pcins253, &rp253) == KERN_SUCCESS &&
+                            rp253 == 4 && pcins253 == 0) {
+                            ((ucontext_t *)ucv)->uc_mcontext->__ss.__pc = lr250;
+                            r253_rescues++;
+                            r253_ok = 1;
+                            if (g_logfp) {
+                                fprintf(g_logfp, "[R253] 栈页坏跳转自愈 pc=0x%lx -> lr=0x%lx sym=%s (n=%d/8)\n",
+                                        (unsigned long)pc220, (unsigned long)lr250,
+                                        di253.dli_sname ? di253.dli_sname : "?", r253_rescues);
+                                fflush(g_logfp);
+                            }
+                        }
+                    }
+                }
+                if (!r253_ok && g_logfp) {
                     fprintf(g_logfp,
                             "[R234] 栈页取指(PC=0x%lx SP=0x%lx 同页,非W^X窗口) -> 野函数指针/栈破坏, 不spin转交mono\n",
                             (unsigned long)pc220, (unsigned long)sp234);
                     fflush(g_logfp);
                 }
+                if (r253_ok) return;
             } else if (slot220 >= 0 && instr_fault) {
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
                 /* [R251] 消乒乓真修：R249 首次即翻回 R-X 与 mono enable_write 形成
@@ -5250,6 +5303,19 @@ static void *boot_thread_impl(void *arg) {
         hlog("[host][R252] 修法: patch_r246 增 il2cpp_class_get_fields 元数据遍历按名找 ClassImpl +"
              " il2cpp_field_get_offset 真实偏移写入; 仍失败则硬写 arm64 IL2CPP ParameterInfo 首引用字段"
              " 偏移 0x18 兜底, 并打真实类名/字段数/偏移诊断。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R253] ===== R252 真机加载链打通 -> 受控恢复栈页坏跳转, 跳过唯一剩余拦路崩 =====");
+        hlog("[host][R253] R252 真机 BUILD=c1b9f187: [R246-DIAG] 零 NULL、Error loading [NebulaLoader] 消失,"
+             " NebulaPlugin/NebulaLogFile/InterstellarLoader 相继 cctor-init, PatchAll 跑满 seq=320 ok=313 down=0;"
+             " 9 次 JIT 页取指 fault 全部 [R251] 自愈, 唯独后台线程同一确定性栈页坏跳转崩:"
+             " PC=0x345707790(全0) SP=0x3457064d0 LR=0x11684ea2c(UnityFramework:mono_class_get_checked),"
+             " x16=0x345707000(==pthread_t/栈页基址) x17==PC, x0=合法MonoClass*, x19=合法Il2CppObject。");
+        hlog("[host][R253] 铁证: 反汇编 UnityFramework 0x11684ea2c = f9405668(ldr x8,[x19,#0xad0])"
+             " / f9000100(str x0,[x8]) —— mono_class_get_checked 尾部写缓存, 非野调用点;"
+             " 坏间接跳转把 PC 送到栈页全0区, 但 x0/x19 仍有效, 恢复到 LR 可直接续跑写缓存并正常返回。");
+        hlog("[host][R253] 修法: host chained handler 在严格护栏下把 ucontext PC 恢复到 LR"
+             " (LR 命中 UnityFramework/libnebula 可执行段 + PC 处 4 字节全0 + 每线程上限 8 次),"
+             " 打 [R253] 栈页坏跳转自愈; 另补 [R250] LR-16 机器码与 x16+0x780 内存取证, 超限仍转交 mono。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
