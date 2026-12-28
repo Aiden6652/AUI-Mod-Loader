@@ -5449,6 +5449,15 @@ static void *boot_thread_impl(void *arg) {
              " + LR命中UnityFramework/libnebula可执行段)识别坏跳转并恢复 PC->LR, 不翻页;"
              " 两分支共用每线程配额(8->128)。另修 [host][DEVICE] ios 字段 sysctl key 为 kern.osproductversion。\n"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R256] ===== R255b 真机坏跳转 0 次 / PatchAll seq=336 -> 撤掉 R252 未验证的 fields 遍历 =====\n"
+             " R255b 真机 BUILD=344f2e38: [R253] 坏跳转自愈 0 次, [R251] 取指fault 19 次全自愈,"
+             " PatchAll seq=336 ok=328 down=0, 模组加载报错消失, [host][DEVICE] ios=18.6 正常。\n"
+             " 唯一残留: 末段 [R246-DIAG] ClassImpl=NULL -> [R252] fields fallback 后打印 'ParameterInfo'"
+             " 即 native 崩(无 SIGBUS/SIGSEGV 打点)。该 fields 遍历路径 R254 从未走到(R254 ClassImpl 非NULL),\n"
+             " 首次触发调 il2cpp_class_num_fields / il2cpp_class_get_fields 就崩, 属未验证代码。\n"
+             " 修法: patch_r246 整段撤掉 fields 遍历与新增 P/Invoke, ClassImpl=NULL 时只走 R254 已验证的"
+             " 确定性偏移 0x10 直接写 ClassImpl(arm64 Il2CppObject 头 0x10 后首引用字段), 零新增原生调用。\n"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

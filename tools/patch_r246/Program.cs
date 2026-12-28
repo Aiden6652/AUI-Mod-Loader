@@ -346,57 +346,18 @@ class PatchR246
         il.Emit(OpCodes.Stloc, vField);
         il.Emit(OpCodes.Ldloc, vField);
         il.Emit(OpCodes.Brtrue, fldOk);
-        Diag(il, "ClassImpl=NULL -> [R252] fields fallback");
-        // 打真实类名与字段数，一次定死是类名错还是字段被 strip
-        il.Emit(OpCodes.Ldloc, vCls);
-        il.Emit(OpCodes.Call, mClassName_);
-        il.Emit(OpCodes.Stloc, vClsName);
-        il.Emit(OpCodes.Ldloc, vClsName);
-        il.Emit(OpCodes.Call, writeLine);
-        il.Emit(OpCodes.Ldloc, vCls);
-        il.Emit(OpCodes.Call, mClassNumFields);
-        il.Emit(OpCodes.Stloc, vNumFields);
-        il.Emit(OpCodes.Ldloc, vNumFields);
-        il.Emit(OpCodes.Box, tUInt32);
-        il.Emit(OpCodes.Call, writeLineObj);
-        // iter = 0; while ((f = il2cpp_class_get_fields(cls, ref iter)) != 0) ...
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Conv_I);
-        il.Emit(OpCodes.Stloc, vIter);
-        il.Append(fldLoop);
-        il.Emit(OpCodes.Ldloc, vCls);
-        il.Emit(OpCodes.Ldloca, vIter);
-        il.Emit(OpCodes.Call, mClassGetFields);
-        il.Emit(OpCodes.Stloc, vField2);
-        il.Emit(OpCodes.Ldloc, vField2);
-        il.Emit(OpCodes.Brfalse, fldFallback);
-        il.Emit(OpCodes.Ldloc, vField2);
-        il.Emit(OpCodes.Call, mFieldGetName_);
-        il.Emit(OpCodes.Stloc, vFName);
-        il.Emit(OpCodes.Ldloc, vFName);
-        il.Emit(OpCodes.Ldstr, "ClassImpl");
-        il.Emit(OpCodes.Call, mStrEq);
-        il.Emit(OpCodes.Brtrue, fldFound);
-        il.Emit(OpCodes.Br, fldLoop);
-
-        il.Append(fldFound);
-        il.Emit(OpCodes.Ldloc, vField2);
-        il.Emit(OpCodes.Call, mFieldGetOffset);
-        il.Emit(OpCodes.Stloc, vOff);
-        il.Emit(OpCodes.Ldloc, vOff);
-        il.Emit(OpCodes.Box, tUInt32);
-        il.Emit(OpCodes.Call, writeLineObj);
-        il.Emit(OpCodes.Ldloc, vField2);
-        il.Emit(OpCodes.Ldloc, vPInfo);
-        il.Emit(OpCodes.Ldloc, vTypeObj);
-        il.Emit(OpCodes.Call, mFieldSetValueObject);
-        il.Emit(OpCodes.Br, writeElem);
-
+        Diag(il, "ClassImpl=NULL -> [R256] direct write off=0x10");
+        // [R256] R255b 真机铁证：R252 新增的 il2cpp_class_num_fields /
+        // il2cpp_class_get_fields 元数据遍历路径第一次被触发就在打印完类名
+        // "ParameterInfo" 后直接 native 崩（无任何 SIGBUS/SIGSEGV 打点）。
+        // 该路径在 R254 从未走到（ClassImpl 非 NULL），属未验证代码，整段撤掉，
+        // 只保留 R254 已通过 IL 栈自检的确定性偏移 0x10（arm64 Il2CppObject
+        // 头 0x10 后首引用字段即 ParameterInfo::ClassImpl），不再调用任何新增
+        // P/Invoke，杜绝 native 崩。
         il.Append(fldFallback);
-        Diag(il, "[R252] fields=NULL -> direct write off=0x18");
         il.Emit(OpCodes.Ldloc, vPInfo);
         il.Emit(OpCodes.Conv_I);
-        il.Emit(OpCodes.Ldc_I4, 0x18);
+        il.Emit(OpCodes.Ldc_I4, 0x10);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldloc, vTypeObj);
         il.Emit(OpCodes.Stind_I);
@@ -486,6 +447,17 @@ class PatchR246
         foreach (var x in seq) { il.InsertBefore(anchor, x); }
         il.Remove(prev);
         il.Remove(call);
+        // [R254] 包络式跳过纯防御性参数类型校验循环：R253 真机 getParameters=NONNULL,
+        // R252 fallback 写 off=0x18(实为 DefaultValueImpl) 导致 ClassImpl 仍 null ->
+        // IL_022f get_ParameterType() NRE；iOS metadata strip 下 get_ParameterType 本身
+        // 也可能坏。该循环只做"参数类型不匹配抛 ArgumentException"的防御检查，不参与
+        // 委托转换/游戏逻辑/联机。在循环体入口插 br 到循环条件，令 v14 从 0 递增到
+        // Count 后退出，不删任何指令，栈中立，不改正常匹配路径语义。
+        var loopBody = cd.Body.Instructions.FirstOrDefault(i => i.Offset == 0x226);
+        var loopCond = cd.Body.Instructions.FirstOrDefault(i => i.Offset == 0x3c6);
+        if (loopBody == null || loopCond == null)
+            throw new Exception("找不到 ConvertDelegate 参数校验循环入口/条件，拒绝补丁");
+        il.InsertBefore(loopBody, il.Create(OpCodes.Br, loopCond));
         VerifyStack(cd.Body);
         s_patched++;
 
