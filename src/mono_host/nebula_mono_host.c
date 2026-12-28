@@ -2914,6 +2914,16 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 #endif
             int stack_page234 = sp234 != 0 &&
                     (sp234 & ~((uintptr_t)ps220 - 1)) == (uintptr_t)pg220;
+            /* [R254] R253 真机坏跳转目标从栈页换成 RW 匿名区(0x20c58c000 prot=3 max=3
+               无 X, PC 全0, LR 仍是 UnityFramework+0x246a2c, x17==PC), 说明同一坏间接跳转
+               可落到任意 RW 数据页。把自愈判据从「PC 与 SP 同页」放宽为「PC 所在 region
+               私有 RW 且 max 无 X」——正常 JIT 页 max 含 X, 绝不误伤。 */
+            int rwdata_page254 = !stack_page234 &&
+                    (bi220.protection & VM_PROT_READ) &&
+                    (bi220.protection & VM_PROT_WRITE) &&
+                    !(bi220.protection & VM_PROT_EXECUTE) &&
+                    !(bi220.max_protection & VM_PROT_EXECUTE) &&
+                    bi220.shared == 0;
             /* 按页节流表（复用 g_r220_pages/counts，16 槽） */
             uintptr_t key220 = (uintptr_t)pg220;
             int slot220 = -1;
@@ -2927,7 +2937,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         slot220 = i; break;
                     }
             }
-            if (stack_page234) {
+            if (stack_page234 || rwdata_page254) {
                 /* [R250] 一次性现场取证：R235/R236/R248/R249 四轮原生栈 ASLR 差值固定
                    0x46c000、LR VMA 固定 0x246a2c(madd, 非合法返回地址)、PC-SP 固定 0x12c0、
                    x17==PC，说明是确定性 PC+LR 上下文破坏而非偶发竞态。此处用 vm_read_overwrite
@@ -3007,7 +3017,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                             r253_rescues++;
                             r253_ok = 1;
                             if (g_logfp) {
-                                fprintf(g_logfp, "[R253] 栈页坏跳转自愈 pc=0x%lx -> lr=0x%lx sym=%s (n=%d/8)\n",
+                                fprintf(g_logfp, "[R253] 坏跳转自愈 kind=%s pc=0x%lx -> lr=0x%lx sym=%s (n=%d/8)\n",
+                                        stack_page234 ? "stack" : "rwdata",
                                         (unsigned long)pc220, (unsigned long)lr250,
                                         di253.dli_sname ? di253.dli_sname : "?", r253_rescues);
                                 fflush(g_logfp);
@@ -4727,6 +4738,43 @@ static void *boot_thread_impl(void *arg) {
         log_try("/var/mobile/nebula_host.txt");
         hlog("[host] === boot start ===");
         hlog("[host] BUILD=%s", NEBULA_BUILD_TAG_STR);
+        /* [R254] 兼容性收集：30 台不同 iOS/设备各跑一次时，一行结构化设备信息
+           让日志直接可分组(hw.machine / iOS 版本 / 内核 / csflags / JIT 状态)，
+           零行为改变，只读 sysctl + csops，不碰任何 hook/权限。 */
+        {
+            char dm_machine[128] = {0}, dm_model[128] = {0};
+            char dm_ios[64] = {0}, dm_build[64] = {0}, dm_kern[64] = {0};
+            size_t l;
+#define NEB_SYSCTL_STR(key, buf) do { \
+                l = sizeof(buf); \
+                if (sysctlbyname(key, buf, &l, NULL, 0) == 0 && l > 0) \
+                    (buf)[l - 1] == '\0' ? (void)0 : ((buf)[sizeof(buf) - 1] = '\0'); \
+                else (buf)[0] = '\0'; \
+            } while (0)
+            NEB_SYSCTL_STR("hw.machine", dm_machine);
+            NEB_SYSCTL_STR("hw.model", dm_model);
+            NEB_SYSCTL_STR("kern.os.product.version", dm_ios);
+            NEB_SYSCTL_STR("kern.osversion", dm_build);
+            NEB_SYSCTL_STR("kern.osrelease", dm_kern);
+#undef NEB_SYSCTL_STR
+            int dm_arm64 = 0;
+            l = sizeof(dm_arm64);
+            if (sysctlbyname("hw.optional.arm64", &dm_arm64, &l, NULL, 0) != 0) dm_arm64 = 0;
+            unsigned int dm_cs = 0;
+            int dm_cs_ok = (csops(getpid(), CS_OPS_STATUS, &dm_cs, sizeof(dm_cs)) == 0);
+            hlog("[host][DEVICE] machine=%s model=%s ios=%s osbuild=%s darwin=%s arm64=%d "
+                 "pid=%d csflags=%s CS_DEBUGGED=%d CS_HARD=%d CS_KILL=%d",
+                 dm_machine[0] ? dm_machine : "?",
+                 dm_model[0] ? dm_model : "?",
+                 dm_ios[0] ? dm_ios : "?",
+                 dm_build[0] ? dm_build : "?",
+                 dm_kern[0] ? dm_kern : "?",
+                 dm_arm64, (int)getpid(),
+                 dm_cs_ok ? "ok" : "fail",
+                 dm_cs_ok ? !!(dm_cs & CS_DEBUGGED) : -1,
+                 dm_cs_ok ? !!(dm_cs & CS_HARD) : -1,
+                 dm_cs_ok ? !!(dm_cs & CS_KILL) : -1);
+        }
         hlog("[host][r121] ===== R121 真修复：dual-map 别名表耗尽导致 detour 写 RX 页 SIGSEGV =====");
         hlog("[host][r122] ===== R122 真修复：il2cpp_runtime_class_init(0) null 守卫（修 async 状态机 cctor 崩）=====");
         hlog("[host][r122] 崩链: Harmony.PatchAll -> GetFunctionPointer -> JIT -> _CoUseZipline_d__39:.cctor -> il2cpp_runtime_class_init(IntPtr.Zero) -> SIGSEGV；R119 DEFER 拦不住 JIT 内部 cctor。");
@@ -5316,6 +5364,22 @@ static void *boot_thread_impl(void *arg) {
              " (LR 命中 UnityFramework/libnebula 可执行段 + PC 处 4 字节全0 + 每线程上限 8 次),"
              " 打 [R253] 栈页坏跳转自愈; 另补 [R250] LR-16 机器码与 x16+0x780 内存取证, 超限仍转交 mono。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R254] ===== R253 真机 PatchAll 跑满 seq=339 -> 包络修 ConvertDelegate 校验 + 扩大坏跳转自愈 + 设备信息 =====");
+        hlog("[host][R253] R253 真机 BUILD=7d99f287: [R253] 栈页坏跳转自愈生效(0 条 [R234]/[R250] 栈页崩),"
+             " PatchAll 跑满 seq=339 ok=330 down=0, Chainloader startup complete; 但暴露两个残留:"
+             " ① Error loading [NebulaLoader] 仍 NRE at ConvertDelegate[UnityAction`2] ——"
+             " [R246-DIAG] ClassImpl=NULL -> fields=NULL -> 硬写 off=0x18 实为 DefaultValueImpl,"
+             " 首引用字段 ClassImpl 应在 0x10, IL_022f get_ParameterType() NRE;"
+             " ② 同一坏跳转换了落点: PC=0x20c58e990 落在 RW 匿名区(prot=3 max=3 无X, PC全0),"
+             " LR 仍是 UnityFramework+0x246a2c, x17==PC, 因 R253 只认栈页而漏网崩。");
+        hlog("[host][R254] 修法①patch_r246: 兜底偏移 0x18->0x10(真实 ClassImpl), 并在 ConvertDelegate"
+             " 防御性参数类型校验循环入口插栈中立 br 跳过(只做类型不匹配抛异常, 不参与委托转换/游戏逻辑)。");
+        hlog("[host][R254] 修法②host.c: 坏跳转自愈判据从「PC与SP同页」放宽为「私有 RW 且 max 无 X 全0页」"
+             " (正常 JIT 页 max 含 X 绝不误伤), 打 [R253] 坏跳转自愈 kind=stack|rwdata。");
+        hlog("[host][R254] 修法③设备信息: boot 首行 [host][DEVICE] 一行输出"
+             " machine/model/ios/osbuild/darwin/arm64/csflags/CS_DEBUGGED/CS_HARD/CS_KILL,"
+             " 供 30 台不同 iOS/设备兼容性测试分组, 只读 sysctlbyname + csops 零行为改变。");
+        hlog("[host][R254] 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
