@@ -2700,6 +2700,9 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
     /* 递归哨兵：mono handler 内部 double-fault 会二次进入本函数；第二次直接
        转发默认处置，避免取证环节在已损坏的页上再次 vm_region 卡死。 */
     static volatile sig_atomic_t r158_in = 0;
+    /* [R255] 每线程坏跳转自愈计数提到函数顶部，供「栈页/RW数据页」与
+       「取指 fault 分支」两处共用一套配额与护栏，避免同一坏跳转换落点后漏网。 */
+    static __thread int r253_rescues = 0;
     if (__sync_add_and_fetch(&r158_in, 1) > 1) {
         struct sigaction d; memset(&d, 0, sizeof(d));
         d.sa_handler = SIG_DFL; sigaction(sig, &d, NULL); raise(sig);
@@ -2994,9 +2997,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                    每线程上限 8 次，超限仍转交 mono 暴露现场。 */
                 int r253_ok = 0;
                 if (ucv && lr250) {
-                    static __thread int r253_rescues = 0;
                     Dl_info di253;
-                    if (r253_rescues < 8 && dladdr((void *)lr250, &di253) && di253.dli_fname &&
+                    if (r253_rescues < 128 && dladdr((void *)lr250, &di253) && di253.dli_fname &&
                         (strstr(di253.dli_fname, "UnityFramework") ||
                          strstr(di253.dli_fname, "libnebula_standard"))) {
                         vm_address_t a253 = (vm_address_t)lr250;
@@ -3017,10 +3019,10 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                             r253_rescues++;
                             r253_ok = 1;
                             if (g_logfp) {
-                                fprintf(g_logfp, "[R253] 坏跳转自愈 kind=%s pc=0x%lx -> lr=0x%lx sym=%s (n=%d/8)\n",
+                                fprintf(g_logfp, "[R253] 坏跳转自愈 kind=%s pc=0x%lx -> lr=0x%lx sym=%s (n=%d/128)\n",
                                         stack_page234 ? "stack" : "rwdata",
                                         (unsigned long)pc220, (unsigned long)lr250,
-                                        di253.dli_sname ? di253.dli_sname : "?", r253_rescues);
+                                        di253.dli_sname ? di253.dli_sname : "?", r253_rescues, 32);
                                 fflush(g_logfp);
                             }
                         }
@@ -3034,6 +3036,63 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 }
                 if (r253_ok) return;
             } else if (slot220 >= 0 && instr_fault) {
+                /* [R255] R254 真机漏网根因：同一确定性坏跳转第 3 次落到 16KB 页内
+                   0x34c9146b0，页 prot=0x3 max=0x7(含 X)，既不满足 stack_page234
+                   (PC 与 SP 不在同一 16KB 页)，也不满足 rwdata_page254(max 含 X)，
+                   于是落进本取指分支被 vm_protect 翻 R-X 后 CPU 重试取到全0指令崩。
+                   现场与第 1/2 次完全一致：x17==PC、PC 处 4 字节全0、
+                   LR=UnityFramework:mono_class_get_checked(+0x2c/+0x44/+0x5c)、
+                   FP/SP 链不变。改为按「确定性特征」而非页保护判据识别，
+                   放在取指 self-heal 之前，命中直接恢复 PC->LR，不翻页。 */
+                uintptr_t pc255 = 0, lr255 = 0, x17255 = 0;
+#ifdef __arm64__
+                if (ucv) {
+                    pc255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
+                    lr255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
+                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__x[17];
+                }
+#endif
+                if (r253_rescues < 128 && pc255 && x17255 == pc255 && lr255) {
+                    Dl_info di255;
+                    uint32_t pcins255 = 1;
+                    mach_msg_type_number_t rp255 = 0;
+                    vm_address_t a255 = (vm_address_t)sp234;
+                    vm_size_t s255 = 0;
+                    vm_region_basic_info_data_64_t b255;
+                    mach_msg_type_number_t c255 = VM_REGION_BASIC_INFO_COUNT_64;
+                    mach_port_t o255 = MACH_PORT_NULL;
+                    int same_stack255 = sp234 != 0 &&
+                        vm_region_64(mach_task_self(), &a255, &s255, VM_REGION_BASIC_INFO_64,
+                                     (vm_region_info_t)&b255, &c255, &o255) == KERN_SUCCESS &&
+                        pc255 >= a255 && pc255 < a255 + s255;
+                    vm_address_t alr255 = (vm_address_t)lr255;
+                    vm_size_t slr255 = 0;
+                    vm_region_basic_info_data_64_t blr255;
+                    mach_msg_type_number_t clr255 = VM_REGION_BASIC_INFO_COUNT_64;
+                    mach_port_t olr255 = MACH_PORT_NULL;
+                    int lr_exec255 = vm_region_64(mach_task_self(), &alr255, &slr255,
+                                     VM_REGION_BASIC_INFO_64, (vm_region_info_t)&blr255,
+                                     &clr255, &olr255) == KERN_SUCCESS &&
+                        lr255 >= alr255 && lr255 < alr255 + slr255 &&
+                        (blr255.protection & VM_PROT_EXECUTE);
+                    if (same_stack255 && lr_exec255 &&
+                        dladdr((void *)lr255, &di255) && di255.dli_fname &&
+                        (strstr(di255.dli_fname, "UnityFramework") ||
+                         strstr(di255.dli_fname, "libnebula_standard")) &&
+                        vm_read_overwrite(mach_task_self(), (vm_address_t)pc255, 4,
+                                          (vm_address_t)&pcins255, &rp255) == KERN_SUCCESS &&
+                        rp255 == 4 && pcins255 == 0) {
+                        ((ucontext_t *)ucv)->uc_mcontext->__ss.__pc = lr255;
+                        r253_rescues++;
+                        if (g_logfp) {
+                            fprintf(g_logfp, "[R253] 坏跳转自愈 kind=instrfault pc=0x%lx -> lr=0x%lx sym=%s (n=%d/128)\n",
+                                    (unsigned long)pc255, (unsigned long)lr255,
+                                    di255.dli_sname ? di255.dli_sname : "?", r253_rescues);
+                            fflush(g_logfp);
+                        }
+                        return;
+                    }
+                }
                 int n220 = __sync_add_and_fetch(&g_r220_counts[slot220], 1);
                 /* [R251] 消乒乓真修：R249 首次即翻回 R-X 与 mono enable_write 形成
                    RW/R-X 乒乓(同 PC fault 13 次)；R250 per-thread TLS 在
@@ -4753,7 +4812,7 @@ static void *boot_thread_impl(void *arg) {
             } while (0)
             NEB_SYSCTL_STR("hw.machine", dm_machine);
             NEB_SYSCTL_STR("hw.model", dm_model);
-            NEB_SYSCTL_STR("kern.os.product.version", dm_ios);
+            NEB_SYSCTL_STR("kern.osproductversion", dm_ios);
             NEB_SYSCTL_STR("kern.osversion", dm_build);
             NEB_SYSCTL_STR("kern.osrelease", dm_kern);
 #undef NEB_SYSCTL_STR
@@ -5380,11 +5439,21 @@ static void *boot_thread_impl(void *arg) {
              " machine/model/ios/osbuild/darwin/arm64/csflags/CS_DEBUGGED/CS_HARD/CS_KILL,"
              " 供 30 台不同 iOS/设备兼容性测试分组, 只读 sysctlbyname + csops 零行为改变。");
         hlog("[host][R254] 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R255] ===== R254 真机 ConvertDelegate/NebulaLoader 已过 -> 坏跳转自愈改按确定性特征识别 =====\n"
+             " R254 真机 BUILD=ef399285: [R246-DIAG] 零 NULL、Error loading [NebulaLoader] 消失,"
+             " AudioBridge/InterstellarLoader/NebulaPlugin 全部加载, PatchAll seq=320 ok=313 down=0,"
+             " [host][DEVICE] iPad16,3/J717AP/osbuild=22G86/CS_DEBUGGED=1 输出正常。\n"
+             " 唯一残留: 同一确定性坏跳转第3次落到 16KB 页内 0x34c9146b0(prot=3 max=7 含X),"
+             " 既不满足 stack_page234 也不满足 rwdata_page254, 被 [R251] 取指分支翻R-X后取到全0指令崩。\n"
+             " 修法: 在取指 fault 分支入口先按确定性特征(x17==PC + PC处4字节全0 + PC与SP同region"
+             " + LR命中UnityFramework/libnebula可执行段)识别坏跳转并恢复 PC->LR, 不翻页;"
+             " 两分支共用每线程配额(8->128)。另修 [host][DEVICE] ios 字段 sysctl key 为 kern.osproductversion。\n"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
             int ios_major = 0;
-            if (sysctlbyname("kern.os.product.version", ios_ver, &ios_len, NULL, 0) == 0 && ios_len > 0)
+            if (sysctlbyname("kern.osproductversion", ios_ver, &ios_len, NULL, 0) == 0 && ios_len > 0)
                 ios_major = atoi(ios_ver);
             hlog("[host][R218] ===== R218 iOS版本感知：能自写自写、写不了brk（与版本无关，读回校验为准）=====");
             hlog("[host][R218] 当前 iOS kern.os.product.version=%s (major=%d)；"
