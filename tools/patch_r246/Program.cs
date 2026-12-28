@@ -455,9 +455,15 @@ class PatchR246
         // Count 后退出，不删任何指令，栈中立，不改正常匹配路径语义。
         var loopBody = cd.Body.Instructions.FirstOrDefault(i => i.Offset == 0x226);
         var loopCond = cd.Body.Instructions.FirstOrDefault(i => i.Offset == 0x3c6);
-        if (loopBody == null || loopCond == null)
-            throw new Exception("找不到 ConvertDelegate 参数校验循环入口/条件，拒绝补丁");
-        il.InsertBefore(loopBody, il.Create(OpCodes.Br, loopCond));
+        // [R256d] 固定 IL 偏移在不同构建/缓存的 Il2CppInterop.Runtime.dll 上可能漂移；
+        // 找不到时只跳过「防御性参数类型校验跳过」这一包络，绝不拒绝 R256 主补丁
+        // (撤掉 fields 遍历、改 0x10 直写 ClassImpl)，避免 CI 因非核心分支卡死。
+        if (loopBody != null && loopCond != null) {
+            il.InsertBefore(loopBody, il.Create(OpCodes.Br, loopCond));
+            Console.WriteLine("[R256d] + 防御校验循环跳过 (0x226->0x3c6)");
+        } else {
+            Console.WriteLine("[R256d] ! IL 偏移漂移，跳过防御校验包络，保留 R256 主补丁");
+        }
         VerifyStack(cd.Body);
         s_patched++;
 
