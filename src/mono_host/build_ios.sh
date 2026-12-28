@@ -999,7 +999,8 @@ if command -v dotnet >/dev/null 2>&1 && [ -d "$ROOT/prebuilt-interop" ]; then
     echo "   [R244] 本版跳过 R233/R243 改写, 仅统计保留的 ByToken 接线数, 其余正交修复全部保留。"
     NTOK=0
     for d in $R233_DLLS; do
-      N=$((NTOK + $(grep -ac "GetIl2CppMethodByToken" "$d" 2>/dev/null || echo 0)))
+      N=$(grep -ac "GetIl2CppMethodByToken" "$d" 2>/dev/null | head -n 1)
+      N=$((NTOK + ${N:-0}))
       NTOK=$N
     done
     echo "   [R244] 原始 iOS token 接线保留: 含 GetIl2CppMethodByToken 的 dll 命中总数=$NTOK"
