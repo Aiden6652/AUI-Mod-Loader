@@ -3049,7 +3049,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 if (ucv) {
                     pc255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
                     lr255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
-                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__x[17];
+                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
                 }
 #endif
                 if (r253_rescues < 128 && pc255 && x17255 == pc255 && lr255) {
