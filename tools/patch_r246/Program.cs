@@ -485,6 +485,35 @@ class PatchR246
         } else {
             Console.WriteLine("[R257] ! 未定位防御校验循环，保留 R256 主补丁");
         }
+        // [R258] R257 真机铁证：[R235-DIAG] getParameters=NONNULL 已打出，但
+        // [R257-DIAG] 从未打出、Error loading [NebulaLoader] NRE 原样复现 ->
+        // NRE 不在防御校验循环内，而在更早的 V_4.get_Count()（IL2CPP 原生数组取长度）
+        // 或循环条件里的 get_Count()。这一段全是纯防御性校验：native/managed 参数个数
+        // 比对、逐参数类型比对、native class pointer 比对、IsByRef 检查，正常路径全部通过、
+        // 不产生任何副作用；且 V_4/V_14 在 MethodSignature::.ctor 之后完全不再使用。
+        // 一次性在「第一次 get_Count() 之前」插栈中立 br 直接跳到 MethodSignature::.ctor
+        // 入口，整段绕开所有依赖 iOS 坏掉的 IL2CPP 反射的校验，只保留真正的委托转换后半段。
+        // 位置与跳转目标全按指令模式定位，与 IL 偏移彻底解耦。
+        var firstCount258 = cd.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Callvirt &&
+            i.Operand is MethodReference cmr && cmr.Name == "get_Count" &&
+            cmr.DeclaringType.FullName.StartsWith("Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppArrayBase"));
+        var sigCtor258 = cd.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Newobj &&
+            i.Operand is MethodReference smr &&
+            smr.DeclaringType.FullName == "Il2CppInterop.Runtime.DelegateSupport/MethodSignature" &&
+            smr.Parameters.Count == 2);
+        var entry258 = firstCount258?.Previous;
+        var sigEntry258 = sigCtor258?.Previous?.Previous;
+        if (entry258 != null && sigEntry258 != null &&
+            (entry258.OpCode == OpCodes.Ldloc || entry258.OpCode == OpCodes.Ldloc_S) &&
+            sigEntry258.OpCode == OpCodes.Ldloc_3 &&
+            cd.Body.Instructions.IndexOf(sigEntry258) > cd.Body.Instructions.IndexOf(entry258)) {
+            il.InsertBefore(entry258, il.Create(OpCodes.Ldstr, TAG + " [R258-DIAG] skip all reflection checks"));
+            il.InsertBefore(entry258, il.Create(OpCodes.Call, writeLine));
+            il.InsertBefore(entry258, il.Create(OpCodes.Br, sigEntry258));
+            Console.WriteLine("[R258] + 整段反射校验跳过 (首处 get_Count -> MethodSignature 入口)");
+        } else {
+            Console.WriteLine("[R258] ! 未定位首处 get_Count/MethodSignature，保留 R257 主补丁");
+        }
         VerifyStack(cd.Body);
         s_patched++;
 

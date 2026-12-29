@@ -5521,6 +5521,19 @@ static void *boot_thread_impl(void *arg) {
              " 修法②host.c: 坏跳转自愈提到所有页保护判据之前, 只按 x17==PC + PC全0/不可读 +"
              " LR 命中 UnityFramework/libnebula 可执行段识别, 覆盖栈页/RW匿名区/未映射页全部落点,"
              " 真实 W^X 窗口 PC 处是合法指令绝不误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R258] ===== R257 真机定位真正的 NRE 在更早的 get_Count -> 整段反射校验一次绕开 =====\n"
+             " R257 真机 BUILD=885b9777: [R257] 顶层坏跳转自愈成功接住 58 次全部落点"
+             " (栈页/RW匿名区/未映射页), 动画放完、PatchAll seq=339 ok=330、Chainloader complete。\n"
+             " 但 [R235-DIAG] getParameters=NONNULL 后 [R257-DIAG] 从未打出, Error loading [NebulaLoader]"
+             " NRE 原样复现 -> NRE 不在防御校验循环内, 而在更早的 V_4.get_Count()"
+             " (Il2CppArrayBase::get_Count 调 iOS 坏掉的 IL2CPP 原生数组取长度)。\n"
+             " 次生灾害链: NOS 未加载但 330 个 hook 已装 -> Unity logger 反复进 native->managed"
+             " trampoline -> DebugTools..cctor / FileIO.Exists NRE + mono_class_get_checked"
+             " 上下文破坏(58 次坏跳转 + 最终 str x0,[x8] 时 x8 垃圾)。\n"
+             " 修法: patch_r246 在首处 get_Count() 之前插栈中立 br 直达 MethodSignature::.ctor,"
+             " 一次性绕开 native/managed 参数个数比对、逐参数类型比对、native class pointer"
+             " 比对、IsByRef 检查全部纯防御代码(正常路径全通过、零副作用), 只保留真正的委托转换"
+             " 后半段; 真机打 [R258-DIAG] skip all reflection checks。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
