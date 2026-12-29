@@ -2852,6 +2852,56 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
     }
     __sync_sub_and_fetch(&r158_in, 1);   /* 取证完成，恢复正常后可重入 */
 
+    /* [R257] 顶层确定性坏跳转自愈：R256d 真机 R253 已成功自愈 5 次(n=1..5, LR 全是
+       UnityFramework:mono_class_get_checked)，第 6 次 PC=0xb1657c321 落到
+       vm_region_64 未覆盖的未映射页，被下面「JIT 页必须被 vm_region 覆盖」的
+       大前提直接漏掉 -> SIGSEGV double fault。把自愈提到所有页保护判据之前，
+       只按确定性特征识别，与 PC 落在哪类页彻底解耦：
+         x17==PC（arm64 坏间接跳转特征）；LR 在 UnityFramework/libnebula 可执行段；
+         PC 处 4 字节全0 或 vm_read_overwrite 失败(未映射)。
+       真实 W^X 窗口 PC 处是合法 arm64 指令，不会全0/不可读，绝不误伤；
+       命中即把 ucontext PC 恢复为 LR，不翻任何页、不改 hook/逻辑。 */
+#ifdef __arm64__
+    if (ucv && r253_rescues < 128) {
+        ucontext_t *uc257 = (ucontext_t *)ucv;
+        uintptr_t pc257 = (uintptr_t)uc257->uc_mcontext->__ss.__pc;
+        uintptr_t lr257 = (uintptr_t)uc257->uc_mcontext->__ss.__lr;
+        uintptr_t x17257 = (uintptr_t)uc257->uc_mcontext->__ss.__x[17];
+        if (pc257 && lr257 && x17257 == pc257) {
+            Dl_info di257;
+            vm_address_t alr257 = (vm_address_t)lr257;
+            vm_size_t slr257 = 0;
+            vm_region_basic_info_data_64_t blr257;
+            mach_msg_type_number_t clr257 = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t olr257 = MACH_PORT_NULL;
+            int lr_exec257 = vm_region_64(mach_task_self(), &alr257, &slr257,
+                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&blr257,
+                             &clr257, &olr257) == KERN_SUCCESS &&
+                lr257 >= alr257 && lr257 < alr257 + slr257 &&
+                (blr257.protection & VM_PROT_EXECUTE);
+            uint32_t pcins257 = 1;
+            mach_msg_type_number_t rp257 = 0;
+            int pc_bad257 = vm_read_overwrite(mach_task_self(), (vm_address_t)pc257, 4,
+                                (vm_address_t)&pcins257, &rp257) != KERN_SUCCESS ||
+                rp257 != 4 || pcins257 == 0;
+            if (lr_exec257 && pc_bad257 &&
+                dladdr((void *)lr257, &di257) && di257.dli_fname &&
+                (strstr(di257.dli_fname, "UnityFramework") ||
+                 strstr(di257.dli_fname, "libnebula_standard"))) {
+                uc257->uc_mcontext->__ss.__pc = lr257;
+                r253_rescues++;
+                if (g_logfp) {
+                    fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/128)\n",
+                            (unsigned long)pc257, (unsigned long)lr257,
+                            di257.dli_sname ? di257.dli_sname : "?", r253_rescues);
+                    fflush(g_logfp);
+                }
+                return;
+            }
+        }
+    }
+#endif
+
     /* [R220] mono JIT 页 SIGBUS 自愈（可自愈则直接 return，不转发 mono handler）--------
        根因：本机 pthread_jit_write_protect_np=NULL（冒烟实证 per-thread APRR 拿不到），
        mono 的 W^X 被迫走 nebula_mono_wx_set_write 进程级翻【全部登记 JIT 页】。
@@ -5458,6 +5508,19 @@ static void *boot_thread_impl(void *arg) {
              " 修法: patch_r246 整段撤掉 fields 遍历与新增 P/Invoke, ClassImpl=NULL 时只走 R254 已验证的"
              " 确定性偏移 0x10 直接写 ClassImpl(arm64 Il2CppObject 头 0x10 后首引用字段), 零新增原生调用。\n"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R257] ===== R256d 真机动画放完/PatchAll 339/Chainloader complete -> 一次性收口两个残留 =====\n"
+             " R256d 真机 BUILD=b03ace93: [R251] 取指fault 7 次全自愈, [R253] 坏跳转自愈 5 次"
+             " (LR 全是 UnityFramework:mono_class_get_checked), PatchAll seq=339 ok=330 down=0,"
+             " Chainloader startup complete, Innersloth 动画放完。较 R255b(fields 遍历崩)明显前进。\n"
+             " 残留①: CI 打出 '[R256d] ! IL 偏移漂移' —— R235 诊断插桩推后了 IL 偏移, 防御校验"
+             " 包络根本没生效, IL_022f get_ParameterType() NRE 原样复现 -> Error loading [NebulaLoader]。\n"
+             " 残留②: 第 6 次坏跳转 PC=0xb1657c321 落到 vm_region_64 未覆盖的未映射页, 被外层"
+             " JIT 页判据漏掉 -> SIGSEGV double fault。\n"
+             " 修法①patch_r246: 按指令模式定位循环体入口/出口(与 IL 偏移彻底解耦), 插栈中立 br"
+             " 整段跳过纯防御性参数类型校验, 真机打 [R257-DIAG] skip type-check loop。\n"
+             " 修法②host.c: 坏跳转自愈提到所有页保护判据之前, 只按 x17==PC + PC全0/不可读 +"
+             " LR 命中 UnityFramework/libnebula 可执行段识别, 覆盖栈页/RW匿名区/未映射页全部落点,"
+             " 真实 W^X 窗口 PC 处是合法指令绝不误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

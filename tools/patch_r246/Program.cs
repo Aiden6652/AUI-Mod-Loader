@@ -453,16 +453,37 @@ class PatchR246
         // 也可能坏。该循环只做"参数类型不匹配抛 ArgumentException"的防御检查，不参与
         // 委托转换/游戏逻辑/联机。在循环体入口插 br 到循环条件，令 v14 从 0 递增到
         // Count 后退出，不删任何指令，栈中立，不改正常匹配路径语义。
-        var loopBody = cd.Body.Instructions.FirstOrDefault(i => i.Offset == 0x226);
-        var loopCond = cd.Body.Instructions.FirstOrDefault(i => i.Offset == 0x3c6);
-        // [R256d] 固定 IL 偏移在不同构建/缓存的 Il2CppInterop.Runtime.dll 上可能漂移；
-        // 找不到时只跳过「防御性参数类型校验跳过」这一包络，绝不拒绝 R256 主补丁
-        // (撤掉 fields 遍历、改 0x10 直写 ClassImpl)，避免 CI 因非核心分支卡死。
-        if (loopBody != null && loopCond != null) {
-            il.InsertBefore(loopBody, il.Create(OpCodes.Br, loopCond));
-            Console.WriteLine("[R256d] + 防御校验循环跳过 (0x226->0x3c6)");
+        // [R257] R256d 真机与 CI 铁证：固定 IL 偏移 0x226/0x3c6 查找因 R235 诊断
+        // 插桩把后续指令偏移整体推后而失效，CI 打出「! IL 偏移漂移」→ 防御校验
+        // 包络根本没生效 → IL_022f Il2CppSystem.Reflection.ParameterInfo::get_ParameterType()
+        // 仍执行 → [Error loading NebulaLoader] NRE 原样复现。
+        // 改为按指令模式定位（与 IL 偏移彻底解耦）：
+        //   循环体入口 = 唯一一条 callvirt Il2CppSystem.Reflection.ParameterInfo::get_ParameterType()
+        //   循环回跳   = 其后第一条回跳到循环体入口之前的 blt/blt.s，出口 = blt.Next
+        // 在循环体入口插栈中立 br 到循环出口（整段跳过，不进 blt 避免死循环）；
+        // 只跳过纯防御性参数类型校验，不删指令、不改委托转换/游戏逻辑/联机。
+        var pTypeCall = cd.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Callvirt &&
+            i.Operand is MethodReference pmr && pmr.Name == "get_ParameterType" &&
+            pmr.DeclaringType.FullName == "Il2CppSystem.Reflection.ParameterInfo");
+        Instruction loopEntry257 = null, backEdge257 = null;
+        if (pTypeCall != null) {
+            int idxP = cd.Body.Instructions.IndexOf(pTypeCall);
+            for (int k = idxP + 1; k < cd.Body.Instructions.Count; k++) {
+                var j = cd.Body.Instructions[k];
+                if ((j.OpCode == OpCodes.Blt || j.OpCode == OpCodes.Blt_S) &&
+                    j.Operand is Instruction tgt &&
+                    cd.Body.Instructions.IndexOf(tgt) < idxP) {
+                    loopEntry257 = tgt; backEdge257 = j; break;
+                }
+            }
+        }
+        if (loopEntry257 != null && backEdge257 != null && backEdge257.Next != null) {
+            il.InsertBefore(loopEntry257, il.Create(OpCodes.Ldstr, TAG + " [R257-DIAG] skip type-check loop"));
+            il.InsertBefore(loopEntry257, il.Create(OpCodes.Call, writeLine));
+            il.InsertBefore(loopEntry257, il.Create(OpCodes.Br, backEdge257.Next));
+            Console.WriteLine("[R257] + 防御校验循环整段跳过 (模式匹配 -> br 到循环出口)");
         } else {
-            Console.WriteLine("[R256d] ! IL 偏移漂移，跳过防御校验包络，保留 R256 主补丁");
+            Console.WriteLine("[R257] ! 未定位防御校验循环，保留 R256 主补丁");
         }
         VerifyStack(cd.Body);
         s_patched++;
