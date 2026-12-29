@@ -2852,48 +2852,94 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
     }
     __sync_sub_and_fetch(&r158_in, 1);   /* 取证完成，恢复正常后可重入 */
 
-    /* [R257] 顶层确定性坏跳转自愈：R256d 真机 R253 已成功自愈 5 次(n=1..5, LR 全是
-       UnityFramework:mono_class_get_checked)，第 6 次 PC=0xb1657c321 落到
-       vm_region_64 未覆盖的未映射页，被下面「JIT 页必须被 vm_region 覆盖」的
-       大前提直接漏掉 -> SIGSEGV double fault。把自愈提到所有页保护判据之前，
-       只按确定性特征识别，与 PC 落在哪类页彻底解耦：
-         x17==PC（arm64 坏间接跳转特征）；LR 在 UnityFramework/libnebula 可执行段；
-         PC 处 4 字节全0 或 vm_read_overwrite 失败(未映射)。
-       真实 W^X 窗口 PC 处是合法 arm64 指令，不会全0/不可读，绝不误伤；
-       命中即把 ucontext PC 恢复为 LR，不翻任何页、不改 hook/逻辑。 */
+    /* [R260] 顶层确定性坏跳转修复：AOT 现场反汇编定案（UnityFramework.bin 机器码校准）
+       R259 真机 46 次坏跳转 LR 全部落在 mono_class_get_checked 的 6 条 bl 下一条：
+         0x112da2a28 / 0x112da2b78 / b94 / bb4 / bd4 / bf4
+       逐条解码这 6 条 bl（imm26<<2 有符号 28 位）目标【全部是同一个 AOT 函数】：
+         0x112dea4b8（IL2CPP 元数据对象构造，内部 adrp x0,#0x116ff1000; add x0,x0,#0x790）
+       即 bl 本应跳到 0x112dea4b8，PC 却被劫持到栈页全0（x17==PC, x16=pthread_t,
+       PC-x16=0x790），而 x0/x1/x2/x19 全是合法调用参数。
+       R257 把 PC 改成 LR 等于【跳过这个本该执行的函数】：x0 返回值没设上，
+       下一轮 stur x0 / ldrh [x0,#0x120] 拿垃圾当对象，x19/x8 逐轮污染，
+       45 次后 x19 变成代码段地址，最后 str x0,[x8] 写炸。
+       正解：从 LR-4 的 bl 指令现场解出真实目标 target，把 ucontext PC 修正为 target、
+       LR 保持不动，让 AOT 函数真执行并正常 ret 回 LR；不翻任何页、不改 hook、
+       不碰 AOT/模组/IPA。仅认 x17==PC + PC全0/不可读 + LR 可执行且命中 UnityFramework
+       + LR-4 是合法 bl 且 target 可执行（dladdr 命中 UnityFramework），绝不误伤真实
+       W^X 窗口（PC 处是合法指令，不会全0）。 */
 #ifdef __arm64__
-    if (ucv && r253_rescues < 128) {
-        ucontext_t *uc257 = (ucontext_t *)ucv;
-        uintptr_t pc257 = (uintptr_t)uc257->uc_mcontext->__ss.__pc;
-        uintptr_t lr257 = (uintptr_t)uc257->uc_mcontext->__ss.__lr;
-        uintptr_t x17257 = (uintptr_t)uc257->uc_mcontext->__ss.__x[17];
-        if (pc257 && lr257 && x17257 == pc257) {
-            Dl_info di257;
-            vm_address_t alr257 = (vm_address_t)lr257;
-            vm_size_t slr257 = 0;
-            vm_region_basic_info_data_64_t blr257;
-            mach_msg_type_number_t clr257 = VM_REGION_BASIC_INFO_COUNT_64;
-            mach_port_t olr257 = MACH_PORT_NULL;
-            int lr_exec257 = vm_region_64(mach_task_self(), &alr257, &slr257,
-                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&blr257,
-                             &clr257, &olr257) == KERN_SUCCESS &&
-                lr257 >= alr257 && lr257 < alr257 + slr257 &&
-                (blr257.protection & VM_PROT_EXECUTE);
-            uint32_t pcins257 = 1;
-            mach_msg_type_number_t rp257 = 0;
-            int pc_bad257 = vm_read_overwrite(mach_task_self(), (vm_address_t)pc257, 4,
-                                (vm_address_t)&pcins257, &rp257) != KERN_SUCCESS ||
-                rp257 != 4 || pcins257 == 0;
-            if (lr_exec257 && pc_bad257 &&
-                dladdr((void *)lr257, &di257) && di257.dli_fname &&
-                (strstr(di257.dli_fname, "UnityFramework") ||
-                 strstr(di257.dli_fname, "libnebula_standard"))) {
-                uc257->uc_mcontext->__ss.__pc = lr257;
+    if (ucv && r253_rescues < 256) {
+        ucontext_t *uc260 = (ucontext_t *)ucv;
+        uintptr_t pc260 = (uintptr_t)uc260->uc_mcontext->__ss.__pc;
+        uintptr_t lr260 = (uintptr_t)uc260->uc_mcontext->__ss.__lr;
+        uintptr_t x17260 = (uintptr_t)uc260->uc_mcontext->__ss.__x[17];
+        if (pc260 && lr260 >= 4 && x17260 == pc260) {
+            Dl_info di260;
+            vm_address_t alr260 = (vm_address_t)lr260;
+            vm_size_t slr260 = 0;
+            vm_region_basic_info_data_64_t blr260;
+            mach_msg_type_number_t clr260 = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t olr260 = MACH_PORT_NULL;
+            int lr_exec260 = vm_region_64(mach_task_self(), &alr260, &slr260,
+                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&blr260,
+                             &clr260, &olr260) == KERN_SUCCESS &&
+                lr260 >= alr260 && lr260 < alr260 + slr260 &&
+                (blr260.protection & VM_PROT_EXECUTE);
+            uint32_t pcins260 = 1;
+            mach_msg_type_number_t rp260 = 0;
+            int pc_bad260 = vm_read_overwrite(mach_task_self(), (vm_address_t)pc260, 4,
+                                (vm_address_t)&pcins260, &rp260) != KERN_SUCCESS ||
+                rp260 != 4 || pcins260 == 0;
+            if (lr_exec260 && pc_bad260 &&
+                dladdr((void *)lr260, &di260) && di260.dli_fname &&
+                (strstr(di260.dli_fname, "UnityFramework") ||
+                 strstr(di260.dli_fname, "libnebula_standard"))) {
+                /* 现场解码 LR-4 的 arm64 BL（0x94000000 | imm26），推出真实目标 */
+                uint32_t bl260 = 0;
+                mach_msg_type_number_t rb260 = 0;
+                uintptr_t target260 = 0;
+                Dl_info dt260;
+                if (vm_read_overwrite(mach_task_self(), (vm_address_t)(lr260 - 4), 4,
+                        (vm_address_t)&bl260, &rb260) == KERN_SUCCESS && rb260 == 4 &&
+                    (bl260 & 0xfc000000u) == 0x94000000u) {
+                    int64_t off260 = (int64_t)(bl260 & 0x03ffffffu) << 2;
+                    if (bl260 & 0x02000000u) off260 -= (int64_t)0x10000000LL;
+                    target260 = (lr260 - 4) + (uintptr_t)off260;
+                    vm_address_t at260 = (vm_address_t)target260;
+                    vm_size_t st260 = 0;
+                    vm_region_basic_info_data_64_t bt260;
+                    mach_msg_type_number_t ct260 = VM_REGION_BASIC_INFO_COUNT_64;
+                    mach_port_t ot260 = MACH_PORT_NULL;
+                    if (target260 >= 16 &&
+                        vm_region_64(mach_task_self(), &at260, &st260,
+                            VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bt260,
+                            &ct260, &ot260) == KERN_SUCCESS &&
+                        target260 >= at260 && target260 < at260 + st260 &&
+                        (bt260.protection & VM_PROT_EXECUTE) &&
+                        dladdr((void *)target260, &dt260) && dt260.dli_fname &&
+                        (strstr(dt260.dli_fname, "UnityFramework") ||
+                         strstr(dt260.dli_fname, "libnebula_standard"))) {
+                        uc260->uc_mcontext->__ss.__pc = target260;
+                        r253_rescues++;
+                        if (g_logfp) {
+                            fprintf(g_logfp,
+                                "[R260] 坏跳转重定向 kind=bl-target pc=0x%lx -> bl_target=0x%lx lr=0x%lx sym=%s target_sym=%s (n=%d/256)\n",
+                                (unsigned long)pc260, (unsigned long)target260,
+                                (unsigned long)lr260,
+                                di260.dli_sname ? di260.dli_sname : "?",
+                                dt260.dli_sname ? dt260.dli_sname : "?", r253_rescues);
+                            fflush(g_logfp);
+                        }
+                        return;
+                    }
+                }
+                /* BL 解码/目标校验失败时退回 R257 的 LR 恢复，不新增崩溃面 */
+                uc260->uc_mcontext->__ss.__pc = lr260;
                 r253_rescues++;
                 if (g_logfp) {
-                    fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/128)\n",
-                            (unsigned long)pc257, (unsigned long)lr257,
-                            di257.dli_sname ? di257.dli_sname : "?", r253_rescues);
+                    fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/256)\n",
+                            (unsigned long)pc260, (unsigned long)lr260,
+                            di260.dli_sname ? di260.dli_sname : "?", r253_rescues);
                     fflush(g_logfp);
                 }
                 return;
@@ -5544,6 +5590,17 @@ static void *boot_thread_impl(void *arg) {
              " 修法: patch_r246 把 _hashCode 改为 MethodInfo 原生对象指针 IntPtr.GetHashCode()"
              " (Il2CppObjectBase::get_Pointer, 纯托管零反射), 缓存语义保持, 真机打"
              " [R259-DIAG] MethodSignature hash from native ptr。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R260] ===== AOT 反汇编定案：46 次坏跳转全是同一条 bl 被劫持 -> PC 修正到真实 bl 目标 =====\n"
+             " R259 4 遍真机 BUILD=651cb44bc96b: 取指fault 27 次/坏跳转 45 次全自愈, 但 PatchAll 最高 seq=3,"
+             " x8=0xd343fd08b940f808 跨 ASLR 逐字相同 -> 确定性 AOT 上下文破坏, 非 OOM/非 Mono 结构冲突。\n"
+             " UnityFramework.bin 按机器码 685640f9 000100f9 校准基址后反汇编证实: 全部 46 次坏跳转 LR"
+             " 是 mono_class_get_checked 内 6 条 bl(0x112da2a28/b78/b94/bb4/bd4/bf4) 的下一条,"
+             " 6 条 bl 的真实目标全部 = 0x112dea4b8（IL2CPP AOT 元数据对象构造, 内含 adrp x0,#0x116ff1000;"
+             " add x0,x0,#0x790）。坏跳转时 x0/x1/x2/x19 参数全合法, 唯独 PC 被劫持到栈页全0(x17==PC)。\n"
+             " 修法: R257 跳回 LR 等于跳过该 AOT 函数 -> x0 返回值未设导致 x19/x8 逐轮污染、45 次后写炸。"
+             " R260 改为现场从 LR-4 解码 bl imm26 得真实目标, 把 ucontext PC 修正到该目标、LR 不动,"
+             " 让 AOT 函数真正执行并正常 ret; 严格护栏(x17==PC + PC全0/不可读 + LR/target 均在 UnityFramework"
+             " 可执行段), 不翻页/不改 hook/不碰 AOT 与模组。真机打 [R260] 坏跳转重定向 kind=bl-target。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
