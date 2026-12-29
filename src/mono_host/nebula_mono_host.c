@@ -5534,6 +5534,16 @@ static void *boot_thread_impl(void *arg) {
              " 一次性绕开 native/managed 参数个数比对、逐参数类型比对、native class pointer"
              " 比对、IsByRef 检查全部纯防御代码(正常路径全通过、零副作用), 只保留真正的委托转换"
              " 后半段; 真机打 [R258-DIAG] skip all reflection checks。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R259] ===== R258 复测钉死真凶：MethodSignature::.ctor 里第二次坏反射 NRE -> 哈希改用原生指针 =====\n"
+             " R258 复测 BUILD=0c034cdbd2b6: [R258-DIAG] skip all reflection checks 已打出, PatchAll 跑满"
+             " seq=339 ok=330, Chainloader startup complete; 但 Error loading [NebulaLoader]"
+             " -> NullReferenceException at Il2CppInterop.Runtime.DelegateSupport.MethodSignature..ctor"
+             " (Il2CppSystem.Reflection.MethodInfo, Boolean) <- ConvertDelegate[UnityAction`2]。\n"
+             " 反编译证实该 ctor 为算 _hashCode(仅 trampoline 缓存 key, Equals/GetHashCode 只比此 int)"
+             " 又调了一遍 iOS 坏掉的 GetParameters/GetEnumerator/get_ParameterType 反射链。\n"
+             " 修法: patch_r246 把 _hashCode 改为 MethodInfo 原生对象指针 IntPtr.GetHashCode()"
+             " (Il2CppObjectBase::get_Pointer, 纯托管零反射), 缓存语义保持, 真机打"
+             " [R259-DIAG] MethodSignature hash from native ptr。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

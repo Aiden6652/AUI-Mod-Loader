@@ -517,6 +517,49 @@ class PatchR246
         VerifyStack(cd.Body);
         s_patched++;
 
+        // [R259] R258 复测铁证（BUILD=0c034cdbd2b6）：[R258-DIAG] skip all reflection checks
+        // 已打出、PatchAll 跑满 seq=339 ok=330、Chainloader complete，但 Error loading
+        // [NebulaLoader] 仍在，堆栈精确定位到：
+        //   System.NullReferenceException at
+        //   Il2CppInterop.Runtime.DelegateSupport.MethodSignature..ctor(MethodInfo, Boolean)
+        //   <- ConvertDelegate[UnityAction`2]
+        // 反编译 MethodSignature::.ctor(Il2CppSystem.Reflection.MethodInfo, bool) 证实：
+        // 它为了算 _hashCode（仅用于 trampoline 缓存 key；Equals/GetHashCode 只比这个 int）
+        // 又调了一遍 iOS 上坏掉的 GetParameters()/GetEnumerator()/get_ParameterType() 反射链。
+        // 修法：把 _hashCode 计算改成直接取 MethodInfo 的 IL2CPP 原生对象指针
+        // (Il2CppObjectBase::get_Pointer() -> IntPtr.GetHashCode())，纯托管零反射；
+        // 不同 MethodInfo 指针不同、同一 MethodInfo 哈希稳定，缓存语义完全保持，
+        // 只绕开 iOS 坏掉的反射；不碰游戏逻辑/模组 dll/IPA/PC 原生联机。
+        var msType259 = mod.GetTypes().FirstOrDefault(t => t.FullName == "Il2CppInterop.Runtime.DelegateSupport/MethodSignature");
+        var msCtor259 = msType259?.Methods.FirstOrDefault(m => m.IsConstructor && m.Parameters.Count == 2 &&
+            m.Parameters[0].ParameterType.FullName == "Il2CppSystem.Reflection.MethodInfo" &&
+            m.Parameters[1].ParameterType.FullName == "System.Boolean");
+        if (msCtor259 == null) throw new Exception("[R259] 找不到 MethodSignature::.ctor(Il2CppSystem.Reflection.MethodInfo, Boolean)");
+        var initHash259 = msCtor259.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Initobj &&
+            i.Operand is TypeReference htr && htr.FullName == "System.HashCode");
+        if (initHash259 == null || initHash259.Next == null)
+            throw new Exception("[R259] 找不到 MethodSignature ctor 哈希初始化锚点");
+        var objBase259 = mod.GetTypes().FirstOrDefault(t => t.FullName == "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase");
+        var ptrGetter259 = objBase259?.Methods.FirstOrDefault(m => m.Name == "get_Pointer" &&
+            m.Parameters.Count == 0 && m.ReturnType.FullName == "System.IntPtr");
+        if (ptrGetter259 == null) throw new Exception("[R259] 找不到 Il2CppObjectBase::get_Pointer()");
+        var intPtrHash259 = mod.ImportReference(typeof(IntPtr).GetMethod("GetHashCode", Type.EmptyTypes));
+        var hashCodeField259 = msType259.Fields.FirstOrDefault(f => f.Name == "_hashCode");
+        if (hashCodeField259 == null) throw new Exception("[R259] 找不到 MethodSignature::_hashCode");
+
+        var il259 = msCtor259.Body.GetILProcessor();
+        var tail259 = il259.Create(OpCodes.Ldarg_0);
+        il259.InsertBefore(initHash259.Next, il259.Create(OpCodes.Br, tail259));
+        il259.Append(tail259);
+        il259.Append(il259.Create(OpCodes.Ldarg_1));
+        il259.Append(il259.Create(OpCodes.Callvirt, ptrGetter259));
+        il259.Append(il259.Create(OpCodes.Call, intPtrHash259));
+        il259.Append(il259.Create(OpCodes.Stfld, hashCodeField259));
+        il259.Append(il259.Create(OpCodes.Ldstr, TAG + " [R259-DIAG] MethodSignature hash from native ptr"));
+        il259.Append(il259.Create(OpCodes.Call, writeLine));
+        il259.Append(il259.Create(OpCodes.Ret));
+        Console.WriteLine("[R259] + MethodSignature ctor 哈希改用 MethodInfo 原生指针 (绕开 iOS 坏反射)");
+
         var tmp = path + ".r246.tmp";
         asm.Write(tmp); asm.Dispose();
         File.Replace(tmp, path, null);
