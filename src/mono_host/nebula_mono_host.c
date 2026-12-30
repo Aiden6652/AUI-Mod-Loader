@@ -2885,33 +2885,47 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                              &clr260, &olr260) == KERN_SUCCESS &&
                 lr260 >= alr260 && lr260 < alr260 + slr260 &&
                 (blr260.protection & VM_PROT_EXECUTE);
-            uint32_t pcins260 = 1;
-            mach_msg_type_number_t rp260 = 0;
-            int pc_bad260 = vm_read_overwrite(mach_task_self(), (vm_address_t)pc260, 4,
-                                (vm_address_t)&pcins260, &rp260) != KERN_SUCCESS ||
-                rp260 != 4 || pcins260 == 0;
+            uint32_t pcins260 = 1, pcins260_m4 = 1;
+            mach_msg_type_number_t rp260 = 0, rp260_m4 = 0;
+            /* [R262] R261 真机最后一条 [R253] kind=top 的 pc=0x14d0065e0 在
+               PC_CTX 里明明是合法 AOT 函数序言(a9bc7bfd stp x29,x30 / 910003fd mov x29,sp),
+               却被 R260「vm_read 失败也算坏跳转」抢走并跳回 LR, 跳过合法函数后日志断。
+               坏跳转真实现场恒为「PC 处与 pc-4 均可读且全0」; vm_read 失败是页换出/释放
+               竞态, 必须交给 R261 取指 fault 自愈, 绝不跳 LR。 */
+            int pc_bad260 =
+                vm_read_overwrite(mach_task_self(), (vm_address_t)pc260, 4,
+                    (vm_address_t)&pcins260, &rp260) == KERN_SUCCESS &&
+                rp260 == 4 && pcins260 == 0 && pc260 >= 4 &&
+                vm_read_overwrite(mach_task_self(), (vm_address_t)(pc260 - 4), 4,
+                    (vm_address_t)&pcins260_m4, &rp260_m4) == KERN_SUCCESS &&
+                rp260_m4 == 4 && pcins260_m4 == 0;
             if (lr_exec260 && pc_bad260 &&
                 dladdr((void *)lr260, &di260) && di260.dli_fname &&
                 (strstr(di260.dli_fname, "UnityFramework") ||
                  strstr(di260.dli_fname, "libnebula_standard"))) {
-                /* 现场解码 LR-4 的 arm64 BL（0x94000000 | imm26），推出真实目标 */
+                /* [R262] 现场解码 LR-4：bl imm26 或 blr Xn，推出真实目标 */
                 uint32_t bl260 = 0;
                 mach_msg_type_number_t rb260 = 0;
                 uintptr_t target260 = 0;
+                int rn260 = -1;
                 Dl_info dt260;
-                if (vm_read_overwrite(mach_task_self(), (vm_address_t)(lr260 - 4), 4,
-                        (vm_address_t)&bl260, &rb260) == KERN_SUCCESS && rb260 == 4 &&
-                    (bl260 & 0xfc000000u) == 0x94000000u) {
+                int got260 = vm_read_overwrite(mach_task_self(), (vm_address_t)(lr260 - 4), 4,
+                        (vm_address_t)&bl260, &rb260) == KERN_SUCCESS && rb260 == 4;
+                if (got260 && (bl260 & 0xfc000000u) == 0x94000000u) {
                     int64_t off260 = (int64_t)(bl260 & 0x03ffffffu) << 2;
                     if (bl260 & 0x02000000u) off260 -= (int64_t)0x10000000LL;
                     target260 = (lr260 - 4) + (uintptr_t)off260;
+                } else if (got260 && (bl260 & 0xfc1fffffu) == 0xd63f0000u) {
+                    rn260 = (int)((bl260 >> 5) & 0x1f);
+                    target260 = (uintptr_t)uc260->uc_mcontext->__ss.__x[rn260];
+                }
+                if (target260 >= 16) {
                     vm_address_t at260 = (vm_address_t)target260;
                     vm_size_t st260 = 0;
                     vm_region_basic_info_data_64_t bt260;
                     mach_msg_type_number_t ct260 = VM_REGION_BASIC_INFO_COUNT_64;
                     mach_port_t ot260 = MACH_PORT_NULL;
-                    if (target260 >= 16 &&
-                        vm_region_64(mach_task_self(), &at260, &st260,
+                    if (vm_region_64(mach_task_self(), &at260, &st260,
                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bt260,
                             &ct260, &ot260) == KERN_SUCCESS &&
                         target260 >= at260 && target260 < at260 + st260 &&
@@ -2923,7 +2937,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         r253_rescues++;
                         if (g_logfp) {
                             fprintf(g_logfp,
-                                "[R260] 坏跳转重定向 kind=bl-target pc=0x%lx -> bl_target=0x%lx lr=0x%lx sym=%s target_sym=%s (n=%d/256)\n",
+                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s (n=%d/256)\n",
+                                rn260 >= 0 ? "blr-target" : "bl-target",
                                 (unsigned long)pc260, (unsigned long)target260,
                                 (unsigned long)lr260,
                                 di260.dli_sname ? di260.dli_sname : "?",
@@ -2933,13 +2948,16 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         return;
                     }
                 }
-                /* BL 解码/目标校验失败时退回 R257 的 LR 恢复，不新增崩溃面 */
+                /* BL/BLR 解码或目标校验失败时退回 R257 的 LR 恢复，打 [R262] 现场取证 */
                 uc260->uc_mcontext->__ss.__pc = lr260;
                 r253_rescues++;
                 if (g_logfp) {
                     fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/256)\n",
                             (unsigned long)pc260, (unsigned long)lr260,
                             di260.dli_sname ? di260.dli_sname : "?", r253_rescues);
+                    fprintf(g_logfp,
+                        "[R262] 退回LR取证 lr-4=0x%08x rn=%d target=0x%lx pcins=0x%08x pcins-4=0x%08x\n",
+                        bl260, rn260, (unsigned long)target260, pcins260, pcins260_m4);
                     fflush(g_logfp);
                 }
                 return;
@@ -5620,6 +5638,13 @@ static void *boot_thread_impl(void *arg) {
              " 最后 0x1507c0000(prot=0x3 max=0x7 X=0 sig=10) 漏网: R251 spin 2048 次超时后窗口仍开"
              " 却抢翻 R-X, 打断 mono 活跃写窗口。修法: spin 2048->8192 且窗口仍开绝不抢翻, 仅窗口关且"
              " 页无 X 才翻; 单页上限 512->4096; 每次打 [R261] 取指fault 便于定死漏网路径。0降级。");
+        hlog("[host][R262] ===== R261 真机 10 次取指fault 全自愈 -> 收口 R260 抢合法代码页 =====\n"
+             " R261 真机 BUILD=b6758d234ad1(iPad16,3/iOS18.6): Error loading 消失, PatchAll seq=336 ok=328,"
+             " [R261] 取指fault 10 次全自愈, 但最后 pc=0x14d0065e0(PC_CTX 是合法 AOT 序言 a9bc7bfd)"
+             " 仍被 R260「vm_read 失败算坏跳转」抢走跳回 LR, 日志断。\n"
+             " 修法: ①R260 判据收紧为「PC 与 pc-4 均可读且全0」, 读失败一律交给 R261 取指fault 自愈;"
+             " ②LR-4 解码同时支持 bl imm26 与 blr Xn, 命中则重定向到真实目标; ③退回 LR 打 [R262] 现场取证。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
