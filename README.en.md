@@ -1,96 +1,108 @@
-# Ice star
+# iceInEx
 
-> **Current version: R266 (2026-12-31, in development, no release candidate)**
-> Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
-> No IPA rewriting, no mod DLL changes, no changes to PC native multiplayer.
+> **Ice star `iceinex` branch**: this branch replaces the Ice star load chain with the full iceInEx chain (source-level native iOS port of BepInEx 6). `main` keeps its existing load chain untouched.
+
+> **Full source-level native iOS (arm64) port of the complete BepInEx 6 load chain**
+> Targets debug JIT (StikDebug / debugserver attach, `CS_DEBUGGED`). PC mods (including Il2CppInterop) are untouched.
+> The current self-heal chain is R261/R265; CI packaging and on-device verification are in progress, no release candidate yet.
 
 [简体中文](README.md) · [한국어](README.ko.md)
 
 ## Scope
 
-Ice star is a BepInEx/IL2CPP mod load host for non-jailbroken iOS. The game itself is **AOT IL2CPP**, not Mono. The embedded arm64 MonoVM only provides JIT for mod IL; game code always runs as Unity AOT native code. Mod assemblies are untouched, with the goal of matching PC behavior.
+iceInEx is an iOS native port built from the official BepInEx 6 repository, not a Windows-only source with an adapter layer. The entire chain (BepInEx, HarmonyX, MonoMod.RuntimeDetour/Utils, Il2CppInterop, Dobby, Chainloader, self-built MonoVM host) is included as source and compiled via `ProjectReference`, with zero chained NuGet binary dependencies. iOS path mapping, UnityFramework loading, metadata discovery, code-page flipping, and ARM64 detours are all implemented at source level, without feeding variables to upstream via environment variables.
 
-Relation to the sister project [iceInEx](https://github.com/Aiden6652/iceInEx): iceInEx is a native iOS port of the official full BepInEx 6 chain. Once it passes on-device verification, its load chain will replace the one in Ice star. Until then, Ice star keeps maintaining and advancing the current load chain.
+Relation to [Ice star](https://github.com/Aiden6652/Ice-star): once iceInEx is complete and verified to load on device, its load chain will replace the one in Ice star. Until then, Ice star keeps maintaining its own load chain.
 
-This project is local client-side technical research only. It has no official connection to the game publisher or mod authors and does not touch official servers.
+## Startup chain
 
-## On-device progress
+```
+Inject libBepInEx6IOS.dylib (raw disk write marker on constructor line 1 → PT_TRACE_ME clears CS_HARD)
+  └─ 8MB boot thread + main-thread CFRunLoop pump (PC Doorstop synchronous blocking semantics)
+  └─ Wait for CS_DEBUGGED / P_TRACED (default 60s, overridable by BEPINEX6_JIT_WAIT_MS)
+  └─ JIT write-route smoke E/F/G/A/B/C/D (vm_region_64 real protection checks)
+  └─ mach exception ports (task + all-thread thread-level) + stdio pipe capture
+  └─ MonoVM (self-built dotnet/runtime v8.0.32 + iOS JIT/W^X patches, MAP_JIT, pure IL BCL)
+  └─ Chained crash forensics + JIT page SIGBUS self-heal + R261/R265 bad-branch redirect
+  └─ dllmap: libSystem.* shim / dobby / GameAssembly* → this dylib / UnityFramework
+  └─ Main thread mono_thread_attach + load BepInEx/core/BepInEx.Unity.IL2CPP.dll
+       └─ IOSDoorstop.Start()
+            └─ EnvVars.SetIOS() + native UnityFramework discovery
+            └─ UnityPreloaderRunner.PreloaderMain()
+                 └─ Paths.cs / PlatformUtils.cs / Il2CppInteropManager.cs (iOS native branches)
+                 └─ IL2CPPChainloader.Initialize() → Execute() → HarmonyX → plugins
+```
 
-Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
+## Source-level iOS changes (`upstream/BepInEx/`)
 
-| Version | Key result |
+| File | Change |
 |---|---|
-| R260 | AOT disassembly pinpointed the bad branch: a single hijacked `bl`. PC is now corrected to the real `bl imm26` target from `LR-4`, leaving `LR` untouched |
-| R261 | First entry into mod `LoadInternal`, `PatchAll seq=339 ok=330`; tightened W^X instruction-fetch faults |
-| R262 | Tightened bad-branch criteria to "PC and `pc-4` both readable and all zero", avoiding false positives on valid AOT prologues; added `blr Xn` support |
-| R263 / R264 | Found that `vm_read_overwrite` returns `KERN_SUCCESS` but fills zeros when reading UnityFramework `__TEXT` inside chained signal handlers; switched to unconditional CPU read `*(volatile uint32_t *)(lr-4)` |
-| R265 | Expanded bad-branch criteria to "PC page permanently non-executable"; on device `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 13 instruction-fetch faults all self-healed, 256 bad-branch redirects succeeded but hit the 256 cap |
-| R266 | Raised bad-branch cap from 256 to 4096; added a Cecil tool to fall back `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` to `GetNativeClassPointer(typeof(T))` and write back when `NativeClassPtr == 0` |
+| `BepInEx.Core/IOS/IOSPlatform.cs` | New: `_NSGetExecutablePath` / `NSHomeDirectory` for `.app`, writable `Documents/BepInEx` root |
+| `BepInEx.Core/Paths.cs` | `GameRootPath`→`Documents`, `BepInExRootPath`→`Documents/BepInEx`, `GameDataPath`→bundle/UnityFramework |
+| `BepInEx.Preloader.Core/PlatformUtils.cs` | Embedded Mono reports MacOSX on iOS; switched to iOS-specific filesystem markers; frozen protection + 64-bit ARM flags |
+| `BepInEx.Preloader.Core/EnvVars.cs` | `SetIOS()` fills Doorstop fields directly, bypassing environment variables |
+| `Runtimes/Unity/BepInEx.Unity.IL2CPP/IOS/` | `IOSDoorstop` native entry, `IOSNative` UnityFramework loading and metadata discovery |
+| `DoorstopEntrypoint.cs` / `UnityPreloadRunner.cs` | iOS log directory, skip Windows Mutex/MessageBox/NotifySend; Cecil BCL path check |
+| `IL2CPPChainloader.cs` / `Preloader.cs` / `Il2CppInteropManager.cs` | `GameAssembly` → `UnityFramework`; metadata path, disable runtime interop generation and xref |
 
-**Diagnosis**: instruction-fetch faults and bad-branch redirects in the log are self-healing runtime exceptions. There is no jetsam and no `SIGKILL` — **this is not OOM**. There is still no release candidate; CI artifacts are for debugging only.
+## Code-page self-write and bad-branch self-heal
 
-## How it works
-
-- **Embedded MonoVM**: the dylib carries a source-built arm64 Mono that runs only mod IL and does not take over game AOT code
-- **IL2CPP bridge**: resolves `libil2cpp` / UnityFramework symbols at runtime to obtain class pointers, method pointers, and metadata
-- **Hooks**: Dobby inline hooks; `R60/R61/R96b` merge `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy` into the main dylib via a shim so upstream `DobbyDestroy` never writes back to signed code pages
-- **W^X and self-write**: whole-page anonymization + thread freezing + `MAP_JIT` flipping with `vm_protect` / `sys_icache_invalidate` to patch code pages within iOS W^X rules
-- **Bad-branch redirect**: chained `SIGSEGV` / `SIGBUS` handlers detect AOT bad branches via `x16/x17 == PC`, zeroed stack/PC pages, non-executable PC page `max`, and CPU-read `LR-4` `bl`/`blr` decoding; PC is corrected to the real target, cap 4096
-- **Cecil IL patch**: idempotent build-time IL patch on `Il2CppInterop.Runtime.dll` fixing proxy class resolution when `NativeClassPtr` is 0
-
-## Multiplayer
-
-The loader only runs the PC-equivalent mod and adds no network layer of its own. When mod versions and plugins match, multiplayer comes from the mod itself.
+- **execute-only code-page flipping (no brk)**: `ios-host/dobby/` includes three `.o` files rebuilt from the matching Dobby commit `b0176de`: `InstructionRelocationARM64.cc.patched`, `InterceptRouting.cpp.patched`, `code-patch-tool-darwin.cc.patched` (`vm_read` whole-page source read + signed page to anonymous page + microsecond thread freeze + self-write routing + `vm_write` read-back verification). `dobby_shim.c` only wraps BepInEx 6 two-phase `DobbyPrepare`/`DobbyCommit`/`DobbyDestroy`; upstream `dobby.cpp.o` is removed to avoid write-back crashes.
+- **R261 W^X instruction-fetch fault**: spins 8192 times waiting for Mono's active write window to close; only when closed and the page lacks X does it `vm_protect` back to R-X + `sys_icache_invalidate`, cap 4096 per page.
+- **R262/R264/R265 bad-branch redirect**: when `x16/x17 == PC` and ("PC and `pc-4` all zero" or "PC page `max` permanently non-executable"), verifies LR page is R-X and belongs to UnityFramework/iceInEx, then **unconditionally CPU-reads `*(volatile uint32_t*)(lr-4)`** (`vm_read_overwrite` on shared `__TEXT` returns success but fills zeros in chained handlers), decodes `bl imm26` / `blr Xn`, and corrects PC to the real target while leaving `LR` untouched. Current cap 256; next step syncs to 4096.
+- **Managed side**: `DetourNativeIOSPlatform.cs` uses `BepInEx6IOS_*` native page flipping; `IOSUnityFramework.cs` registers `DllImportResolver` via `[ModuleInitializer]` to map 300+ `[DllImport("GameAssembly")]` to UnityFramework; `aapcs64_stub.S` + `Il2CppDetourMethodPatcher` handle `x8` sret and HFA return normalization.
 
 ## Repository layout
 
-```
-src/mono_host/      embedded Mono host, W^X page flipping, bad-branch redirect, Dobby shim
-src/mono_host/bepinex-core/   BepInEx / HarmonyX / Il2CppInterop managed assemblies
-src/mono_host/prebuilt-interop/  prebuilt IL2CPP interop assemblies
-tools/              injection, re-signing, Cecil IL patch tools
-scripts/            Mono iOS cross-build and packaging scripts
-.github/workflows/  build-ios.yml (device dylib), build.yml (desktop smoke test)
-docs/               architecture, troubleshooting, status, quick start
-```
+| Path | Description |
+|---|---|
+| `upstream/BepInEx/` | BepInEx 6 upstream source copy + iOS native branch |
+| `chain/HarmonyX/` | HarmonyX v2.10.2 source |
+| `chain/MonoMod/` | MonoMod v22.07.31.01 source (incl. Common + iOS detour platform) |
+| `chain/Il2CppInterop/` | Il2CppInterop v1.6.0 source (incl. iOS DllImportResolver / dyld discovery) |
+| `chain/Dobby/` | Dobby `b0176de` matching source (for iOS rebuild) |
+| `ios-host/host.c` | iOS native MonoVM host + JIT route probing + crash forensics/SIGBUS self-heal |
+| `ios-host/code_page.c` | Shared execute-only code-page primitives (vm_read / signed-to-anonymous / MAP_JIT / AAPCS64 stub generator) |
+| `ios-host/aapcs64_stub.S` | AAPCS64 native→managed bridge (x8 sret / HFA return normalization) |
+| `ios-host/dobby_shim.c` | Dobby two-phase API bridge |
+| `ios-host/dobby/` | iOS arm64 `libdobby.a`, source patches, rebuild script |
+| `ios-host/mono/build_mono_ios.sh` | Self-build patched MonoVM from dotnet/runtime v8.0.32 |
+| `ios-host/build-ios.sh` | Self-build MonoVM, rebuild Dobby, link dylib, assemble core package |
+| `.github/workflows/build-ios.yml` | Actions: full-chain source build + cached MonoVM + iOS host cross-compile, outputs `iceInEx` |
 
 ## Building
 
-The CI workflow **iOS 交叉编译 (arm64)** produces `libnebula_standard.dylib` (artifact `nebula-il2cpp-host-ios`).
+Pushing `main` triggers Actions (**Build iceInEx**); download the `iceInEx` artifact:
 
-Local builds need macOS + Xcode iPhoneOS SDK:
-
-```bash
-bash scripts/build_mono_ios.sh
-bash src/mono_host/build_ios.sh "$HOME/mono-installs"
+```
+libBepInEx6IOS.dylib
+BepInEx/core/*.dll        # .NET 8 pure IL BCL + full BepInEx 6 chain + dependencies
+BepInEx/config/BepInEx.cfg
+native/libSystem.*.dylib  # fallback
 ```
 
-`build_ios.sh` enforces export checks for `mono_jit_init`, `DobbyHook`, `DobbyPrepare`, `DobbyDestroy`, `_SystemNative_IsATty`, and the `kernel32` no-op stubs; any missing symbol or extra `.dylib` aborts the build.
+## Deployment
 
-## Injection and signing
+1. Decrypt the target IPA and inject `libBepInEx6IOS.dylib` into `*.app/`
+2. Copy `BepInEx/core/` into `*.app/BepInEx/core/` (read-only bundle; host syncs to `Documents/BepInEx/core` on first launch)
+3. Re-sign with `com.apple.private.skip-library-validation` and `dynamic-codesigning`
+4. Attach debug JIT, then launch the app
+5. Plugins go to `$HOME/Documents/BepInEx/plugins/`; host log is `$HOME/Documents/BepInEx/iceInEx-host.log`
 
-```bash
-./tools/inject.sh <decryptedIPA>
-```
+## Host environment variables (host only)
 
-The signature must include `com.apple.private.skip-library-validation`; otherwise iOS refuses to load the injected dylib (the game opens but the mod does nothing). Launch with a debugger attached to enable JIT (see [Quick start](QUICKSTART.en.md)).
+| Variable | Effect |
+|---|---|
+| `BEPINEX6_JIT_WAIT_MS` | Debugger attach timeout (default 60000ms) |
+| `BEPINEX6_IOS_UNITY_FRAMEWORK` | Manual UnityFramework path (default auto-discovery) |
 
 ## Documentation
 
+- [Porting checklist](PORTING.en.md)
 - [Quick start](QUICKSTART.en.md)
-- [Architecture](docs/ARCHITECTURE.en.md)
-- [Logs and troubleshooting](docs/TROUBLESHOOTING.en.md)
-- [On-device status](docs/STATUS.en.md)
 
 ## Third-party components
 
-The host dylib is compiled with the following open-source components, each under its own license:
-
-- Mono runtime: MIT
-- Dobby (inline hook): Apache-2.0
-
-Mod-side BepInEx, HarmonyX, and Il2CppInterop are not distributed by this repo; see their respective upstreams.
-
-## License
-
-GPL-3.0-only, see [LICENSE](LICENSE).
+- BepInEx 6 — LGPL-2.1-only
+- .NET 8 MonoVM (`Microsoft.NETCore.App.Runtime.Mono.*`) — MIT
+- Dobby (jmpews/Dobby, `b0176de`) + iOS execute-only patches

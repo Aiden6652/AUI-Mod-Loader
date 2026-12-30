@@ -1,88 +1,99 @@
-name: iOS 交叉编译 (arm64)
+name: Ice star (iceinex chain)
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - 'scripts/**'
-      - 'src/mono_host/**'
-      - 'tools/**'
-      - '.github/workflows/build-ios.yml'
+    branches: [iceinex]
+  workflow_dispatch:
 
-# 独有并发组（与 build.yml 不重名），避免同一 commit 重复跑 15 分钟 mono 重编；
-# 同时绝不与 build.yml 共享组，从而不会被 build.yml 取消。
 concurrency:
-  group: ice-star-ios-cross-${{ github.ref }}
+  group: ice-star-iceinex-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  managed-chain:
+    name: '1/3 Build BepInEx 6 managed chain (iOS native branch)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build entire chain from source (BepInEx + HarmonyX + MonoMod + Il2CppInterop)
+        run: dotnet build upstream/BepInEx/BepInEx.sln -c Release -p:GeneratePackageOnBuild=false --nologo
+
+      - name: Collect managed assemblies
+        run: |
+          mkdir -p managed-dist
+          for d in \
+            upstream/BepInEx/bin/Unity.IL2CPP \
+            upstream/BepInEx/Runtimes/Unity/BepInEx.Unity.IL2CPP/bin/Unity.IL2CPP; do
+            cp -n "$d"/*.dll managed-dist/ 2>/dev/null || true
+          done
+          echo "collected $(find managed-dist -name '*.dll' | wc -l) managed DLLs"
+          for req in BepInEx.Unity.IL2CPP.dll 0Harmony.dll MonoMod.Utils.dll \
+                     MonoMod.RuntimeDetour.dll Il2CppInterop.Runtime.dll \
+                     Il2CppInterop.HarmonySupport.dll Il2CppInterop.Generator.dll; do
+            test -f "managed-dist/$req" || { echo "FATAL: missing $req" >&2; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: managed-chain
+          path: managed-dist/*.dll
+          retention-days: 7
+
   mono-ios:
-    name: '1/2 从源码编译 mono iOS arm64（修 sdb trampoline）'
-    # macos-15 (arm64) 长期拥堵：job 排队 15 分钟未被分配即失败（run 48351002293）。
-    # 本流水线是标准 iOS 交叉编译（build.sh -os ios -arch arm64 / xcrun clang -arch arm64），
-    # Intel runner 同样能产出 arm64 产物，且队列空闲，改 intel 避开拥堵。
+    name: '2/3 Build patched MonoVM for iOS arm64'
     runs-on: macos-15-intel
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
-      - name: 环境
-        run: |
-          echo "python3: $(python3 --version 2>&1)"
-          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null || echo MISSING)"
-          echo "disk free:"; df -h ~ | tail -1
-
-      - name: 恢复 mono 编译缓存（避免每轮全量重编）
+      - name: Cache patched MonoVM build
+        id: cache
         uses: actions/cache@v4
         with:
-          # key 绑定脚本内容 hash：脚本/补丁/构建命令一改就自动失效重编
           path: ~/mono-installs
-          # v2：旧缓存条目里是残缺产物（缺 libSystem.*.a），bump 后强制重编
-          key: mono-ios-${{ runner.os }}-arm64-v2-${{ hashFiles('scripts/build_mono_ios.sh') }}
+          key: mono-ios-v8.0.32-${{ runner.os }}-${{ hashFiles('ios-host/mono/build_mono_ios.sh') }}
 
-      - name: 从源码编译 mono iOS（替换预编译包）
-        run: bash scripts/build_mono_ios.sh
+      - name: Build MonoVM from dotnet/runtime source with iOS JIT/W^X patches
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash ios-host/mono/build_mono_ios.sh
 
-      - name: 上传 Mono iOS 产物
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Verify MonoVM artifacts
+        run: |
+          test -f "$HOME/mono-installs/lib/libmonosgen-2.0.a"
+          test -f "$HOME/mono-installs/include/mono-2.0/mono/jit/jit.h"
+          echo "static libs: $(find "$HOME/mono-installs/lib" -maxdepth 1 -name '*.a' | wc -l)"
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: mono-ios-arm64
-          path: ~/mono-installs
-          if-no-files-found: warn
-          retention-days: 7
-          compression-level: 9
+          name: mono-ios
+          path: ~/mono-installs/
+          retention-days: 14
 
-      - name: 上传 manifest
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mono-ios-manifest
-          path: ~/mono_ios_manifest.txt
-          if-no-files-found: warn
-
-  host-dylib:
-    name: '2/2 交叉编译宿主 dylib → iOS arm64'
-    needs: mono-ios
+  ios-host:
+    name: '3/3 Cross-compile iOS arm64 host + package'
+    needs: [managed-chain, mono-ios]
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-
-      - name: 取回 Mono iOS 产物
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: mono-ios-arm64
+          name: managed-chain
+          path: ${{ runner.temp }}/managed
+      - uses: actions/download-artifact@v4
+        with:
+          name: mono-ios
           path: ~/mono-installs
 
-      - name: 交叉编译宿主 dylib
-        run: bash src/mono_host/build_ios.sh "$HOME/mono-installs"
+      - name: Build native host dylib and BepInEx core bundle
+        run: bash ios-host/build-ios.sh "${{ runner.temp }}/managed" "${{ runner.temp }}/iceInEx"
 
-      - name: 上传宿主 dylib（IL2CPP 版，非 Mono 版）
-        if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: nebula-il2cpp-host-ios
-          path: src/mono_host/out-ios/
-          if-no-files-found: warn
+          name: iceInEx
+          path: ${{ runner.temp }}/iceInEx/
+          retention-days: 14

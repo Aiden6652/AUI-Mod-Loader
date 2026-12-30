@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Description>Core classes and utilities for BepInEx Preloader</Description>
+        <TargetFrameworks>net35;netstandard2.0</TargetFrameworks>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\BepInEx.Core\BepInEx.Core.csproj"/>
+    </ItemGroup>
+    <ItemGroup>
+        <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All"/>
+        <ProjectReference Include="../../../chain/HarmonyX/Harmony/Harmony.csproj" />
+        <ProjectReference Include="../../../chain/MonoMod/MonoMod.RuntimeDetour/MonoMod.RuntimeDetour.csproj" />
+        <ProjectReference Include="../../../chain/MonoMod/MonoMod.Utils/MonoMod.Utils.csproj" />
+    </ItemGroup>
+</Project>

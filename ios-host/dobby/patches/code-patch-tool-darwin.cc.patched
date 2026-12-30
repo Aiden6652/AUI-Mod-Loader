@@ -1,0 +1,697 @@
+#include "dobby/dobby_internal.h"
+
+#include "PlatformUnifiedInterface/ExecMemory/ClearCacheTool.h"
+
+#include <unistd.h>
+
+#include <mach/mach.h>
+#include "UnifiedInterface/platform-darwin/mach_vm.h"
+
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <sys/sysctl.h>
+#include <mach/vm_statistics.h>
+#endif
+
+#define KERN_RETURN_ERROR(kr, failure)                                                                                 \
+  do {                                                                                                                 \
+    if (kr != KERN_SUCCESS) {                                                                                          \
+      ERROR_LOG("mach error: %s", mach_error_string(kr));                                                              \
+      return failure;                                                                                                  \
+    }                                                                                                                  \
+  } while (0);
+
+#include <sys/mman.h>
+
+/* [R112 NEBULA iOS] DobbyCodePatch remap 分支 line110 的 memcpy(remap_dummy_page, patch_page,
+   page_size) 用 CPU 读 execute-only 源页 -> SIGSEGV。真机 R111 崩点：DobbyCodePatch -> memcpy
+   循环 ldp/stp。改走 vm_read(Mach IPC)读整页到内核缓冲，再 memcpy 到可写的 dummy page。
+   源文件已 include <mach/mach.h>/<mach/vm_map.h>，vm_read/vm_deallocate 直接可用。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+static bool nebula_vm_read_page(void *src, void *dst, vm_size_t len) {
+  if (len == 0) return true;
+  vm_offset_t data = 0;
+  mach_msg_type_number_t out = 0;
+  kern_return_t kr = vm_read(mach_task_self(), (vm_address_t)(uintptr_t)src,
+                             len, &data, &out);
+  if (kr != KERN_SUCCESS || out < len) {
+    if (data) vm_deallocate(mach_task_self(), data, out);
+    return false;
+  }
+  __builtin_memcpy(dst, (const void *)data, (size_t)len);
+  vm_deallocate(mach_task_self(), data, out);
+  return true;
+}
+#endif
+
+/* [BepInEx6-iOS] 无 brk 构建：保留 AUI R112 vm_read 读源 + R146/R147/R151/R158/R200/R213/R216 自写翻转。 */
+
+
+
+
+/* [R146 NEBULA iOS] 根治 SIGBUS：DobbyCodePatch 上游 remap 分支用
+   mach_vm_remap(VM_FLAGS_OVERWRITE|FIXED) 原地替换代码页页表项。真机 BUILD=335b334c
+   铁证：faulting PC 0x11912dd88 的 16K 页 0x11912c000 与 8 个 hook target 同页，
+   Active()->DobbyCodePatch() 无线程同步，Unity 后台 pthread 正在该页取指时
+   页表项被瞬时换掉 -> SIGBUS（栈经 dladdr 错配成 ICU/CloseNLSocket 假符号）。
+   不能用 RW 别名写：UnityFramework __TEXT_EXEC 是 code-signed execute-only，
+   max_protection=RX，别名页提不到 RW（R99~R109 十一轮已证伪）。
+   修法(0降级·跨版本/设备/iOS)：仅在本函数改写跳板的【微秒级窗口】内
+   suspend 除自身外所有线程，写完立刻 resume —— 这正是 Frida/Substrate/上游
+   Dobby 桌面版 inline hook 的标准原子性保障。与"整个 PatchAll 挂起 97s"(R99 死锁)
+   有本质区别：窗口只有单页 vm_remap+memcpy 的几微秒，thread_suspend 保存全部
+   寄存器状态、恢复后精确从原指令继续，不会破坏任何线程的加载步骤，也不会
+   让 Unity 主循环有感知卡顿；DobbyCodePatch 只用 vm_* 系统调用、不取用户态锁，
+   故挂起持锁线程也不会死锁。跨页递归用深度计数保证只在最外层 suspend/resume。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+#include <mach/thread_act.h>
+static volatile int g_r146_patch_depth = 0;
+class R146ThreadFreeze {
+ public:
+  R146ThreadFreeze() : threads_(nullptr), count_(0), self_(MACH_PORT_NULL), active_(false) {
+    if (__sync_add_and_fetch(&g_r146_patch_depth, 1) != 1) return;  /* 递归内层不重复冻结 */
+    kern_return_t kr = task_threads(mach_task_self(), &threads_, &count_);
+    if (kr != KERN_SUCCESS) {
+      printf("[R151] freeze task_threads FAILED kr=%d\n", kr);
+      threads_ = nullptr; count_ = 0; return;
+    }
+    /* [R151] 一次性诊断：确认冻结真拿到了全部线程(printf->stdout->[mono-out]->日志) */
+    { static int r151_reported = 0; if (!r151_reported) { r151_reported = 1;
+        printf("[R151] freeze active: %u threads suspended\n", (unsigned)count_); } }
+    self_ = mach_thread_self();
+    for (mach_msg_type_number_t i = 0; i < count_; i++) {
+      if (threads_[i] != self_) thread_suspend(threads_[i]);
+    }
+    active_ = true;
+  }
+  ~R146ThreadFreeze() {
+    if (active_) {
+      for (mach_msg_type_number_t i = 0; i < count_; i++) {
+        if (threads_[i] != self_) thread_resume(threads_[i]);
+      }
+    }
+    if (self_ != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), self_);
+    if (threads_) vm_deallocate(mach_task_self(), (vm_address_t)threads_,
+                                count_ * sizeof(thread_t));
+    __sync_sub_and_fetch(&g_r146_patch_depth, 1);
+  }
+ private:
+  thread_t *threads_;
+  mach_msg_type_number_t count_;
+  thread_t self_;
+  bool active_;
+};
+#endif
+
+/* [R200 NEBULA iOS] 从内存执行 —— 签名 __TEXT 页换匿名页 --------------------------
+   R158 铁证：A11+(含 M4) 的 CS_DEBUGGED 对【代码签名 file-backed 页】只能 RW<->RX
+   翻转，vm_write 恒失败（真机累计 self=0 brk=332）；brk 代写 332 次同步握手易卡死
+   StikDebug。签名页受 TXM/APRR 保护，改它只有调试器代写一条路 —— 放弃了。
+
+   换路：Dobby 写 hook 之前，把目标页从"签名文件映射页"整页换成【匿名页】：
+     vm_read 读原字节(能读 execute-only) -> 冻结全部线程 -> vm_deallocate 原映射
+     -> mach_vm_map 匿名页到同一地址(cur=RW, max=RWX) -> 拷回原字节 -> Dobby memcpy
+     写跳板 -> 恢复 RX。
+   匿名页无代码签名覆盖：进程既然能跑 mono JIT，就有 JIT 能力，匿名 RW 可写；
+   写完恢复 RX 满足 W^X。CPU 从匿名页取指 = "从内存执行"，0 brk、0 SIGBUS。
+
+   幂等判据：签名 __TEXT 页 max_protection 无 VM_PROT_WRITE；匿名页 max 有 W。
+   - max 无 W  -> 首次接触，走整页转换；
+   - max 有 W  -> 已转换过的匿名页，若当前 cur 是 RX 只是临时提权到 RW；
+   - cur 有 W  -> 已可写，零操作直接返回。
+
+   失败一律返回 false，DobbyCodePatch 回退 R158/R159 原路径，行为与旧版一致。
+   全程只在 DobbyCodePatch 内、单页粒度、冻结窗口内完成，不预先转整段。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+static volatile unsigned long g_r200_converted = 0;
+static volatile unsigned long g_r200_readded = 0;
+static volatile unsigned long g_r200_fail = 0;
+
+static bool nebula_r200_make_writable(addr_t page) {
+  mach_port_t self = mach_task_self();
+  vm_region_submap_info_64 info;
+  mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_vm_address_t a = (mach_vm_address_t)page;
+  mach_vm_size_t sz = 0;
+  natural_t depth = 0;
+  kern_return_t kr = mach_vm_region_recurse(self, &a, &sz, &depth,
+                        (vm_region_recurse_info_t)&info, &cnt);
+  if (kr != KERN_SUCCESS || info.is_submap) {
+    if (kr != KERN_SUCCESS) {
+      unsigned long f = __atomic_add_fetch(&g_r200_fail, 1UL, __ATOMIC_RELAXED);
+      if (f <= 5) printf("[R200] region FAIL page=%p kr=%d\n", (void *)page, (int)kr);
+    }
+    return false;
+  }
+  /* 已是匿名/可写页（max 含 W） */
+  if (info.max_protection & VM_PROT_WRITE) {
+    if (info.protection & VM_PROT_WRITE) return true;  /* 当前可写，零操作 */
+    /* 已转换过的匿名页，当前是 RX —— 临时提权到 RW。
+       [R211] 剥掉 X：max=RWX 时旧式 max|R|W = RWX，冻结窗口内也造出 RWX 页。
+       严格 W^X：写态只给 R|W，执行态只给 R|X，任何时刻都不 W+X 并存。 */
+    vm_prot_t want = (vm_prot_t)((info.max_protection & ~VM_PROT_EXECUTE) | VM_PROT_READ | VM_PROT_WRITE);
+    R146ThreadFreeze freeze;
+    kr = mach_vm_protect(self, (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false, want);
+    if (kr == KERN_SUCCESS) {
+      __atomic_add_fetch(&g_r200_readded, 1UL, __ATOMIC_RELAXED);
+      return true;
+    }
+    unsigned long f = __atomic_add_fetch(&g_r200_fail, 1UL, __ATOMIC_RELAXED);
+    if (f <= 5) printf("[R200] re-W FAIL page=%p kr=%d\n", (void *)page, (int)kr);
+    return false;
+  }
+  /* 签名页（max 无 W）：整页转匿名 */
+  vm_offset_t rd = 0;
+  mach_msg_type_number_t rd_n = 0;
+  kr = vm_read(self, (vm_address_t)page, (vm_size_t)PAGE_SIZE, &rd, &rd_n);
+  if (kr != KERN_SUCCESS || rd_n < (mach_msg_type_number_t)PAGE_SIZE) {
+    unsigned long f = __atomic_add_fetch(&g_r200_fail, 1UL, __ATOMIC_RELAXED);
+    if (f <= 5) printf("[R200] vm_read FAIL page=%p kr=%d n=%u\n",
+                       (void *)page, (int)kr, (unsigned)rd_n);
+    if (rd) vm_deallocate(self, rd, rd_n);
+    return false;
+  }
+  uint8_t saved[PAGE_SIZE];
+  __builtin_memcpy(saved, (const void *)rd, (size_t)PAGE_SIZE);
+  vm_deallocate(self, rd, rd_n);
+
+  {
+    R146ThreadFreeze freeze;   /* 冻结全部线程，覆盖 dealloc+map+写回窗口 */
+    kr = vm_deallocate(self, (vm_address_t)page, (vm_size_t)PAGE_SIZE);
+    if (kr != KERN_SUCCESS) {
+      unsigned long f = __atomic_add_fetch(&g_r200_fail, 1UL, __ATOMIC_RELAXED);
+      if (f <= 5) printf("[R200] dealloc FAIL page=%p kr=%d\n", (void *)page, (int)kr);
+      return false;
+    }
+    mach_vm_address_t mapped = (mach_vm_address_t)page;
+    kr = mach_vm_map(self, &mapped, (mach_vm_size_t)PAGE_SIZE, 0, VM_FLAGS_FIXED,
+                     0 /* MEMORY_OBJECT_NULL: 匿名内存 */, 0, FALSE,
+                     VM_PROT_READ | VM_PROT_WRITE,
+                     VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE,
+                     VM_INHERIT_COPY);
+    if (kr != KERN_SUCCESS || mapped != (mach_vm_address_t)page) {
+      unsigned long f = __atomic_add_fetch(&g_r200_fail, 1UL, __ATOMIC_RELAXED);
+      if (f <= 5) printf("[R200] map FAIL page=%p kr=%d mapped=%p\n",
+                         (void *)page, (int)kr, (void *)(uintptr_t)mapped);
+      return false;
+    }
+    __builtin_memcpy((void *)page, saved, (size_t)PAGE_SIZE);
+  }  /* unfreeze */
+
+  unsigned long n = __atomic_add_fetch(&g_r200_converted, 1UL, __ATOMIC_RELAXED);
+  if (n <= 10 || (n % 100 == 0))
+    printf("[R200] ANON #%lu page=%p (签名页->匿名RW, 从内存执行)\n", n, (void *)page);
+  return true;
+}
+
+/* 写完跳板后恢复 RX（W^X）：只对本次由 R200 提权到 RW 的页生效。
+   通过 max_protection 含 W 判定是匿名页；把 cur 设回 max 去掉 W。 */
+static void nebula_r200_restore_rx(addr_t page) {
+  mach_port_t self = mach_task_self();
+  vm_region_submap_info_64 info;
+  mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_vm_address_t a = (mach_vm_address_t)page;
+  mach_vm_size_t sz = 0;
+  natural_t depth = 0;
+  kern_return_t kr = mach_vm_region_recurse(self, &a, &sz, &depth,
+                        (vm_region_recurse_info_t)&info, &cnt);
+  if (kr != KERN_SUCCESS || info.is_submap) return;
+  if (!(info.max_protection & VM_PROT_WRITE)) return;  /* 非 R200 页，不动 */
+  if (!(info.protection & VM_PROT_WRITE)) return;      /* 已是 RX */
+  vm_prot_t rx = (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_EXECUTE);
+  R146ThreadFreeze freeze;
+  mach_vm_protect(self, (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false, rx);
+}
+#endif
+
+/* [R147/R148 NEBULA iOS] execute-only 页 hook 写完后 protection 丢 X 自愈。
+   真机 BUILD=38af33ed：faulting PC 0x11668bafc 精确等于 XREF hook target
+   t0=0x11668BAFC，SIGSEGV 取指失败；同页 5+ hook target 多次 remap/vm_protect
+   后最终 protection 不含 VM_PROT_EXECUTE -> 主线程 Execute 阶段执行到即崩。
+   写完后读回，缺 X 则强制恢复 RX 并打点；这是 inline hook 的标准正确性保障。
+
+   [R151] 真机反馈：本函数 DIAG 打点刷出 600MB 日志 —— 证明 DobbyCodePatch
+   被【极高频】调用。高频同步 printf(落盘)本身把窗口拉成毫秒级并制造 IO 竞态，
+   是 SIGBUS 放大器。R151 止血+可观测：
+   (1) 打点节流：前 10 次 + 每 10000 次一条，日志从 600MB 降到几 KB；
+   (2) 聚合计数 call/force/readfail：下次真机日志直接读出调用频率与 force 频率，
+       定位"为何高频"根因，而不是盲目去重引入正确性回归；
+   (3) mach_vm_protect 仍包进 R146ThreadFreeze 微秒窗口(修 R148 窗口外竞态)。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+static volatile long g_r151_call_count = 0;
+static volatile long g_r151_force_count = 0;
+static volatile long g_r151_readfail_count = 0;
+
+static void nebula_r148_ensure_rrx(addr_t page, addr_t hook_addr) {
+  long seq = __sync_add_and_fetch(&g_r151_call_count, 1);
+  /* [R152] 节流放宽到每100条：R151 的前10条只见 hook 页 0x1615d8000(prot=0x5正常)，
+     崩页 0x118fb6000 未被覆盖 —— 每百条打点可显示全部 hook 页，消除诊断盲区。
+     158 hook 约打 12 条，日志仍很小。 */
+  bool do_log = (seq <= 10) || (seq % 100 == 0);
+
+  vm_region_submap_info_64 info;
+  mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_vm_address_t a = page;
+  mach_vm_size_t sz = 0;
+  natural_t depth = 0;
+  kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &a, &sz, &depth,
+                        (vm_region_recurse_info_t)&info, &cnt);
+  if (kr != KERN_SUCCESS || info.is_submap) return;
+
+  /* vm_read 读回跳板前 12 字节 + 页完整 R/W/X/max —— 一次定位 faulting PC。
+     faulting PC 精确停在 detour target 入口：Dobby ARM64 跳板 = ldr x17,[pc,#8]; br x17;
+     .quad target。若页 execute-only(--X, 无 R)，执行跳板第一条 ldr 数据读本页即 SIGSEGV。 */
+  uint32_t w[3] = {0, 0, 0};
+  vm_offset_t tramp_data = 0;
+  mach_msg_type_number_t tramp_size = 0;
+  kern_return_t rkr = vm_read(mach_task_self(), (vm_address_t)(uintptr_t)hook_addr, 12,
+                              &tramp_data, &tramp_size);
+  if (rkr == KERN_SUCCESS && tramp_size >= 12) {
+    __builtin_memcpy(w, (const void *)tramp_data, 12);
+    vm_deallocate(mach_task_self(), tramp_data, tramp_size);
+  } else {
+    __sync_add_and_fetch(&g_r151_readfail_count, 1);
+    if (tramp_data) vm_deallocate(mach_task_self(), tramp_data, tramp_size);
+  }
+
+  bool lost_r = !(info.protection & VM_PROT_READ);
+  bool lost_x = !(info.protection & VM_PROT_EXECUTE);
+  if (do_log)
+    printf("[R151-DIAG] seq=%ld force=%ld rf=%ld hook=%p prot=0x%x max=0x%x share=%d tramp=%08x %08x %08x\n",
+           seq, g_r151_force_count, g_r151_readfail_count,
+           (void *)hook_addr, info.protection, info.max_protection, info.share_mode,
+           w[0], w[1], w[2]);
+  /* [R155] arm64(含APRR) 修正：vm_region 的 protection 字段【不反映】APRR execute-only
+     硬件真状态——读回 0x5(R+X) 仍可能是硬件 execute-only。R154 xonly=0 / R151 force=0
+     都是该字段的假象；R148 的 if(!lost_r&&!lost_x)return 让 40 轮从未真正补过 R。
+     改为无条件 re-protect：已 R+X 页为 no-op，execute-only 页被强制恢复可读。 */
+  (void)lost_r; (void)lost_x;
+
+  /* inline hook 跳板页必须同时具备 R+X：缺 X 无法取指，缺 R 无法读跳板内嵌
+     literal(ldr x17,[pc,#8])。无条件 re-protect 成 max|R|X。 */
+  __sync_add_and_fetch(&g_r151_force_count, 1);
+  /* [R211 真修·RWX 致命] 真机铁律：进程里任何常驻 cur=RWX 页，1 秒内被系统扫描杀掉，
+     与是否访问无关。用户 M4 实测确认。旧式 want = max|R|X，R200 匿名页 max=RWX(0x7)，
+     结果 want=0x7=cur RWX —— ensure_rrx 极高频(600MB 日志那次)把每个 hook 页永久留在
+     RWX，正是 1 秒崩的元凶。修法：强制剥掉 W 位，cur 只能是 R|X（max 仍保留 RWX 供
+     后续 RW<->RX 翻转）。这样任何时刻 cur 都不会同时 W+X。 */
+  vm_prot_t want = (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_READ | VM_PROT_EXECUTE);
+  /* [R151 真修] mach_vm_protect 会改代码页页表项 —— R148 放在冻结窗口外，
+     后台线程在 protect 瞬间取指即 SIGBUS(真机 R148/R149: 0x119151d88/0x114209d88,
+     均 hook target 密集页)。现包进 R146ThreadFreeze 微秒窗口，与 remap/vm_protect 同保护。 */
+  {
+    R146ThreadFreeze r151_freeze;
+    kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false, want);
+    if (kr != KERN_SUCCESS)
+      /* [R211] 兜底同样剥 W：max 含 W+X，直接回填会留下 cur=RWX -> 1 秒崩。
+         fall back 到 max & ~W 再 |X，宁可只 R|X 也不能 RWX。 */
+      kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page, (mach_vm_size_t)PAGE_SIZE, false,
+                           (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_EXECUTE));
+  }
+  if (kr != KERN_SUCCESS && do_log)
+    printf("[R151] force RRX failed: %s\n", mach_error_string(kr));
+}
+#endif
+
+/* [R216 NEBULA iOS] 自造 RW 页分流 —— R215 整机冻结真修 ------------------------
+   R215 真机铁证：brk flush#1 一次塞 48 条，app 永久停在 brk、整机冻结。这 48 条
+   混了两类目标页：
+     · 0x1496d0xxxx (size=28) —— app 自己造的匿名页（mono JIT 代码页 / trampoline
+       mmap 隔离页 / dual-map RW 别名），max_protection 含 VM_PROT_WRITE；vm_write
+       失败只是因为 make_executable 已把 cur 翻成 R-X，这类页 app 自己就能写。
+     · 0x11xxxxxxx (size=12) —— UnityFramework __TEXT 签名页，max 无 W，只有调试器
+       代写（brk）一条路。
+   把自造页和签名页混进一次 brk 批次里，gdb stub 写自造匿名页风险高、任一 M 卡住
+   就整机死。分流：按 max_protection 是否含 W 判定——含 W 的自造页在 R146ThreadFreeze
+   冻结窗口内临时提权到 RW、memcpy 写、立刻恢复写前权限（R-X），不入 brk 队列；
+   只有 max 无 W 的签名页才走下方 brk 队列。
+   不是 R200 匿名页自写那条死路：R200 是 dealloc 签名页再 map 匿名页、restore_rx
+   加不回 X（iOS 18.4+ TXM 掐死）。这里不动映射关系、不 dealloc、不 re-map，只对
+   本来就 max 含 W 的匿名页做已在 make_executable 反复验证过的 RW<->RX 翻转。
+   0 降级：hook 字节/顺序/目标地址一字节不动，只换写入者（app 自写替调试器代写）。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+/* [R218] iOS 版本感知（读一次缓存）：kern.os.product.version "18.6.2" -> 18。
+   策略与版本无关——统一「自写优先 + 读回校验 + 失败回退 brk」，判定永远以读回
+   校验为准，绝不按版本号硬分叉（18.x 已实机验证自写；26+ 无设备实测，同样先
+   试自写，写不进去自然回退 brk）。版本号只用于日志标注 + 26+ 兜底提示。 */
+static int g_r218_ios_major = -1;
+static int nebula_r218_ios_major(void) {
+  if (g_r218_ios_major >= 0) return g_r218_ios_major;
+  int major = 0;
+  char ver[32] = {0};
+  size_t len = sizeof(ver);
+  if (sysctlbyname("kern.os.product.version", ver, &len, NULL, 0) == 0 && len > 0)
+    major = atoi(ver);                /* "18.6.2" -> 18 */
+  g_r218_ios_major = major;           /* 0 = 读不到，仍按自写优先 */
+  return major;
+}
+
+
+static volatile unsigned long g_r216_owned_wrote = 0;
+static bool nebula_r216_owned_write(void *address, uint8_t *buffer, uint32_t buffer_size) {
+  vm_region_submap_info_64 info;
+  mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_vm_address_t a = (mach_vm_address_t)ALIGN_FLOOR((addr_t)address, (addr_t)PAGE_SIZE);
+  mach_vm_size_t sz = 0;
+  natural_t depth = 0;
+  kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &a, &sz, &depth,
+                        (vm_region_recurse_info_t)&info, &cnt);
+  if (kr != KERN_SUCCESS || info.is_submap) return false;
+  /* 签名页 max 无 W —— 交给下方 brk 队列 */
+  if (!(info.max_protection & VM_PROT_WRITE)) return false;
+
+  addr_t page = ALIGN_FLOOR((addr_t)address, (addr_t)PAGE_SIZE);
+  vm_prot_t before = info.protection;
+  bool need_protect = !(before & VM_PROT_WRITE);
+  vm_prot_t want = (vm_prot_t)((info.max_protection & ~VM_PROT_EXECUTE) | VM_PROT_READ | VM_PROT_WRITE);
+  if (need_protect) {
+    /* 只有改页表项（RW<->RX）才需冻结全部线程——避免 R146 那种后台线程在权限
+       切换瞬间取指 SIGBUS。冻结窗口只包 protect+memcpy+restore 这几十微秒，
+       与 R99「整个 PatchAll 挂起」有本质区别。页本已 RW 时纯 memcpy 不冻。 */
+    R146ThreadFreeze freeze;
+    kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page,
+                         (mach_vm_size_t)PAGE_SIZE, false, want);
+    if (kr != KERN_SUCCESS) return false;  /* 提权失败，回退 brk */
+    __builtin_memcpy((void *)address, buffer, buffer_size);
+    /* 恢复写前权限：max 去掉 W 保留 X（R-X），绝不留下 W+X（R211 RWX 1 秒崩） */
+    vm_prot_t restore = (vm_prot_t)((info.max_protection & ~VM_PROT_WRITE) | VM_PROT_EXECUTE);
+    mach_vm_protect(mach_task_self(), (mach_vm_address_t)page,
+                    (mach_vm_size_t)PAGE_SIZE, false, restore);
+  } else {
+    __builtin_memcpy((void *)address, buffer, buffer_size);  /* 已 RW，直接写 */
+  }
+
+  /* [R216 读回校验] memcpy 完不代表字节真落进目标页——dual-map 别名/权限翻转
+     都可能让写落到错误页或静默失败。vm_read 走 Mach IPC 从内核读回逐字节比对
+     （R213 已验证 R-X 页也能读），vm_deallocate 释放内核缓冲。校验失败 return
+     false，调用点据此把本地址发批量 brk 代写，绝不假装写成功。 */
+  vm_offset_t r216_data = 0;
+  mach_msg_type_number_t r216_out = 0;
+  kern_return_t rkr = vm_read(mach_task_self(), (vm_address_t)address,
+                              (vm_size_t)buffer_size, &r216_data, &r216_out);
+  bool r216_same = false;
+  if (rkr == KERN_SUCCESS && r216_out >= buffer_size) {
+    const uint8_t *w = (const uint8_t *)r216_data;
+    r216_same = true;
+    for (uint32_t k = 0; k < buffer_size; k++) {
+      if (w[k] != buffer[k]) { r216_same = false; break; }
+    }
+  }
+  if (r216_data) vm_deallocate(mach_task_self(), r216_data, r216_out);
+
+  unsigned long n = __atomic_add_fetch(&g_r216_owned_wrote, 1UL, __ATOMIC_RELAXED);
+  if (!r216_same) {
+    /* 自写没写进去 -> return false -> 调用点把本地址发 brk 代写 */
+    if (n <= 10 || (n % 100) == 0)
+      printf("[R216] VERIFY FAIL @%p size=%u max=0x%x kr=%d ios=%d -> write failed (n=%lu)\n",
+             address, buffer_size, info.max_protection, rkr, nebula_r218_ios_major(), n);
+    return false;
+  }
+  ClearCache(address, (void *)((addr_t)address + buffer_size));
+  if (n <= 10 || (n % 100) == 0)
+    printf("[R216] VERIFY OK @%p size=%u max=0x%x before=0x%x ios=%d -> OK (n=%lu)\n",
+           address, buffer_size, info.max_protection, before, nebula_r218_ios_major(), n);
+  return true;
+}
+#endif
+
+#if defined(TARGET_ARCH_ARM64)
+#define SYS_mprotect 74
+int mprotect_impl(void *addr, size_t len, int prot) {
+  int ret = 0;
+  __asm__ __volatile__("mov x16, %[_SYS_mprotect]\n"
+                       "svc 0x80\n"
+                       "mov %w[_ret], w0\n"
+                       "add %w[_ret], %w[_ret], #0x0\n"
+                       : [_ret] "=r"(ret)
+                       : [_SYS_mprotect] "n"(SYS_mprotect)
+                       :);
+  return ret;
+}
+#endif
+
+PUBLIC int DobbyCodePatch(void *address, uint8_t *buffer, uint32_t buffer_size) {
+  if (address == nullptr || buffer == nullptr || buffer_size == 0) {
+    ERROR_LOG("invalid argument");
+    return -1;
+  }
+
+  size_t page_size = PAGE_SIZE;
+  addr_t patch_page = ALIGN_FLOOR(address, page_size);
+
+  // cross over page
+  if ((addr_t)address + buffer_size > patch_page + page_size) {
+    void *address_a = address;
+    uint8_t *buffer_a = buffer;
+    uint32_t buffer_size_a = (patch_page + page_size - (addr_t)address);
+    auto ret = DobbyCodePatch(address_a, buffer_a, buffer_size_a);
+    if (ret == -1) {
+      return ret;
+    }
+
+    void *address_b = (void *)((addr_t)address + buffer_size_a);
+    uint8_t *buffer_b = buffer + buffer_size_a;
+    uint32_t buffer_size_b = buffer_size - buffer_size_a;
+    ret = DobbyCodePatch(address_b, buffer_b, buffer_size_b);
+    return ret;
+  }
+
+  addr_t remap_dest_page = patch_page;
+  mach_vm_address_t remap_dummy_page = 0;
+
+  auto self_task = mach_task_self();
+  kern_return_t kr;
+
+  /* [R213] R200 匿名页自写已移除：iOS 18.4+/26 的 TXM 不允许 app 给自己 map 的
+     匿名页授予执行权限（restore_rx 加不回 X = 野指针 sig10）。历史代码保留在
+     git 归档，生产构建不再走这条路。 */
+
+  /* [R213] R162/R175 brk 调试器代写整段已移除：不再发 brk #0x70、不再读 x0/x1/x2、
+     不再分块等 Geode.js 脚本写回、不再 pc+4。写页统一走下方 R158 vm_write。
+     历史代码保留在 git 归档 (commit 157c323)。原来的 R162 分支注释如下（存档）：
+     ------------------------------------------------------------------------------
+     不再由 app 自己写签名页（R157/158/159 全崩）。改为：把 buffer 拷到调用方提供的
+     可写负载区，发 brk #0x70 陷入调试器，由 debugserver 用 GDB M 命令写回 address。
+     写内存的是调试器（持 com.apple.private.cs.debugger），TXM 放行；
+     且全程不改 address 所在页的 protection（RX 保持 RX），无 prot=0 死页、无 SIGBUS。
+
+     启用条件：只有 host 在启动时确认「StikDebug Geode.js 脚本已挂载 + brk handler 生效」
+     才把 nebula_brk_enabled 置 1。未挂载则走下面 R158/R159 原有路径，行为与旧版一致，
+     不引入新崩溃面。这样：玩家照旧开 JIT 也能玩（原路径），挂了脚本的走真修路径。 */
+/* R213 存档: 原 R162/R175 brk 代写执行块（含 nebula_break_write 调用、Geode.js
+   M 命令分块写回、pc+4 状态机）已整段删除，生产构建不再含任何 brk 陷入点。
+   完整历史见 git commit 157c323 及之前。 */
+
+  /* [R213 唯一写页路径] vm_write + vm_read 读回校验 -------------------------------
+     CS_DEBUGGED 态下内核放行 vm_write 写已映射的签名页，不改页表项映射关系、
+     页权限全程不变（RX 保持 RX），无 prot=0 死页、无 SIGBUS、无 brk、无外部脚本。
+     写入后 vm_read 逐字节读回校验；成功 ClearCache 后 return 0；失败明确报错
+     return -1 —— 绝不假装安装成功，也绝不回退到会制造死页的 remap/inplace。 */
+  /* [R158 自适应写页·跨设备/跨iOS版本/0降级] ------------------------------------
+     45 轮铁证：崩溃页 0x141a89d88(UnityFramework __TEXT 签名页, 聚集 XREF hook target)
+     从不在 host dual-map 记录里,也不是任何一个 target 本身 —— 是 mach_vm_remap
+     (OVERWRITE|FIXED) 换页表项的瞬间,后台线程在该页取指 -> SIGBUS。R146 微秒冻结
+     只缩窗未消除,R157 强制 remap 更糟。
+     真修：优先 vm_write —— debugserver 给被调试进程写内存的原语,CS_DEBUGGED 态下
+     内核放行、不改页表项映射关系,后台线程取指不受影响。跨所有 CS_DEBUGGED 设备
+     (StikDebug/TrollStore)与所有 iOS 版本(含 18.4+/26 堵 mprotect 翻转的版本)。
+     vm_write 写完 vm_read 读回逐字节校验；成功则 ClearCache 后 return 0 跳过下面
+     所有 remap/原地写；失败自动回退原有分支。0 降级:hook 内容/顺序/DLL 一字节不动。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+  /* R213 self/fail 计数：真机日志一眼看出有没有写不进的签名页 */
+  static unsigned long r213_self = 0, r213_fail = 0;
+  {
+    vm_offset_t r213_data = 0;
+    mach_msg_type_number_t r213_out = 0;
+    kern_return_t wr = vm_write(self_task, (vm_address_t)address,
+                                (vm_offset_t)(uintptr_t)buffer,
+                                (mach_msg_type_number_t)buffer_size);
+    kern_return_t rd = KERN_FAILURE;
+    bool same = false;
+    if (wr == KERN_SUCCESS) {
+      rd = vm_read(self_task, (vm_address_t)address,
+                   (vm_size_t)buffer_size, &r213_data, &r213_out);
+      /* 手写逐字节比较：本文件不能 include <string.h>(撞 TINYSTL/string.h 无 size_t) */
+      if (rd == KERN_SUCCESS && r213_out >= buffer_size) {
+        const uint8_t *w = (const uint8_t *)r213_data;
+        same = true;
+        for (uint32_t k = 0; k < buffer_size; k++) {
+          if (w[k] != buffer[k]) { same = false; break; }
+        }
+      }
+    }
+    if (r213_data) vm_deallocate(self_task, r213_data, r213_out);
+    if (same) {
+      __atomic_add_fetch(&r213_self, 1UL, __ATOMIC_RELAXED);
+      ClearCache(address, (void *)((addr_t)address + buffer_size));
+      if (r213_self <= 3 || (r213_self % 100) == 0)
+        printf("[R213] vm_write OK @%p size=%u (self=%lu fail=%lu)\n",
+               address, buffer_size, r213_self, r213_fail);
+      return 0;
+    }
+    __atomic_add_fetch(&r213_fail, 1UL, __ATOMIC_RELAXED);
+
+    /* [R216] 自造 RW 页先分流：max 含 W 的匿名页 app 自己提权写，不入 brk 队列。
+       只有真正签名页（max 无 W）才需要调试器代写。R215 整机冻结就是这 48 条里
+       混了自造页导致 gdb stub 写卡住——分流后 brk 批次只剩签名页、且阈值降到 8。 */
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+    if (nebula_r216_owned_write(address, buffer, buffer_size))
+      return 0;
+#endif
+
+    printf("[R213] !! vm_write FAIL @%p size=%u wr=%d rd=%d —— 签名页无合法写入路径，"
+           "hook 未安装，不回退 remap (self=%lu fail=%lu)\n",
+           address, buffer_size, (int)wr, (int)rd, r213_self, r213_fail);
+    /* 明确失败：绝不假装成功，也绝不回退到会制造 prot=0 死页的 remap/inplace */
+    return -1;
+  }
+#endif
+
+  /* [R213] 以下代码（R159 remap / inplace vm_protect）在 iOS ARM64 生产构建中
+     已不可达 —— 上方 R213 块无条件 return 0/-1，绝不回退到会制造 prot=0 死页的
+     remap/inplace。此处仅为非 iOS / 非 ARM64 的桌面 Dobby 保留原始行为，以及
+     作为历史源码归档。iOS 真机上不会执行到本段任何一行。 */
+#if !(defined(__APPLE__) && defined(TARGET_ARCH_ARM64))
+  int orig_prot = 0;
+  int orig_max_prot = 0;
+  int share_mode = 0;
+  int is_enable_remap = -1;
+  if (is_enable_remap == -1) {
+    auto get_region_info = [&](addr_t region_start) -> void {
+      vm_region_submap_info_64 region_submap_info;
+      mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+      mach_vm_address_t addr = region_start;
+      mach_vm_size_t size = 0;
+      natural_t depth = 0;
+      while (1) {
+        kr = mach_vm_region_recurse(mach_task_self(), (mach_vm_address_t *)&addr, (mach_vm_size_t *)&size, &depth,
+                                    (vm_region_recurse_info_t)&region_submap_info, &count);
+        if (region_submap_info.is_submap) {
+          depth++;
+        } else {
+          orig_prot = region_submap_info.protection;
+          orig_max_prot = region_submap_info.max_protection;
+          share_mode = region_submap_info.share_mode;
+          return;
+        }
+      }
+    };
+    get_region_info(remap_dest_page);
+    /* [R159 真修] 按页可写性分流：只有【可写 JIT 页】走 remap；【只读/签名 __TEXT 页】
+       禁止 remap，改走 else 原地 vm_protect(RW|COPY)+memcpy+恢复 R+X（包在 R146 冻结窗口）。
+
+       R157「强制所有页 remap」是 R158 崩页 prot=0/max=0 的直接制造者，已证伪：
+       真机 R158 BUILD=859386f6b85f，[R158] fault页=0x118dfc000 prot=0x0 max=0x0 R/W/X=0
+       ——mach_vm_remap(VM_FLAGS_OVERWRITE|FIXED) 落到不可覆写的签名 __TEXT 页时，
+       内核 vm_map_copy_overwrite 对 !vm_map_entry_is_overwritable 的 entry 返回
+       KERN_PROTECTION_FAILURE，但 OVERWRITE 已先把目标 entry 的页表项拆掉，失败路径
+       不回填 -> 该页停在 prot=0/max=0 死状态；后台 Unity pthread 取指此页即 SIGBUS。
+       内核源码实证（xnu osfmk/vm/vm_user.c: vm_write->mach_vm_write->vm_map_copy_overwrite；
+       vm_map.c 对 entry->protection 无 VM_PROT_WRITE 返回 KERN_PROTECTION_FAILURE）。
+
+       R155（不 remap）真机崩页还是 prot=0x5/max=0x7 正常页；R157（强制 remap）崩页
+       变成 prot=0/max=0 死页 —— 铁证 remap 才是破坏者，原地写页表项从未被清成 0。
+       故签名页必须避开 remap。原地写虽短暂改 W 位，但 (1)R146 冻结包住 RW->写->RX
+       全程，(2)恢复用 orig_prot(R+X) 且 ensure_rrx 兜底补 R|X，(3)不触碰页表项映射
+       关系,不会留下 prot=0 死页。0 降级、不碰模组 DLL、保留 PC 联机、跨设备/iOS 版本。 */
+    bool page_writable = (orig_max_prot & VM_PROT_WRITE) != 0;
+    is_enable_remap = page_writable ? 1 : 0;
+    DEBUG_LOG("[R159] page %p max_prot=%d share=%d -> %s", address, orig_max_prot, share_mode,
+              is_enable_remap ? "remap(writable JIT)" : "inplace(readonly/signed)");
+    (void)orig_prot;
+  }
+  if (is_enable_remap == 1) {
+    addr_t remap_dummy_page = 0;
+    {
+      kr = mach_vm_allocate(self_task, (mach_vm_address_t *)&remap_dummy_page, page_size, VM_FLAGS_ANYWHERE);
+      KERN_RETURN_ERROR(kr, -1);
+
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+      if (!nebula_vm_read_page((void *)patch_page, (void *)remap_dummy_page, page_size)) {
+        ERROR_LOG("[R112] vm_read patch_page failed");
+        return -1;
+      }
+#else
+      memcpy((void *)remap_dummy_page, (void *)patch_page, page_size);
+#endif
+
+      int offset = (int)((addr_t)address - patch_page);
+      memcpy((void *)(remap_dummy_page + offset), buffer, buffer_size);
+
+      kr = mach_vm_protect(self_task, remap_dummy_page, page_size, false, VM_PROT_READ | VM_PROT_EXECUTE);
+      KERN_RETURN_ERROR(kr, -1);
+    }
+
+    /* [R146] 微秒级冻结：仅包住唯一会换页表项的 mach_vm_remap。冻结窗口内只做
+       这一次内核 remap（不调 vm_read/memcpy/用户态锁），彻底排除持锁线程死锁。
+       RAII 覆盖 KERN_RETURN_ERROR 的所有 return 路径；vm_read/memcpy 已在窗口外完成。
+       跨页递归的深度计数保证仅最外层冻结一次。 */
+    {
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+      R146ThreadFreeze r146_freeze;
+#endif
+      vm_prot_t prot, max_prot;
+      kr = mach_vm_remap(self_task, (mach_vm_address_t *)&remap_dest_page, page_size, 0,
+                         VM_FLAGS_OVERWRITE | VM_FLAGS_FIXED, self_task, remap_dummy_page, true, &prot, &max_prot,
+                         VM_INHERIT_COPY);
+    }
+    KERN_RETURN_ERROR(kr, -1);
+
+    kr = mach_vm_deallocate(self_task, remap_dummy_page, page_size);
+    KERN_RETURN_ERROR(kr, -1);
+  } else {
+
+    if (0) {
+      {
+        auto kr = mach_vm_allocate(self_task, &remap_dummy_page, page_size, VM_FLAGS_ANYWHERE);
+        KERN_RETURN_ERROR(kr, -1);
+
+        kr = mach_vm_deallocate(self_task, remap_dummy_page, page_size);
+        KERN_RETURN_ERROR(kr, -1);
+      }
+
+      vm_prot_t prot, max_prot;
+      kr = mach_vm_remap(self_task, &remap_dummy_page, page_size, 0, VM_FLAGS_ANYWHERE, self_task, remap_dest_page,
+                         false, &prot, &max_prot, VM_INHERIT_SHARE);
+      KERN_RETURN_ERROR(kr, -1);
+
+      kr = mach_vm_protect(self_task, remap_dummy_page, page_size, false, VM_PROT_READ | VM_PROT_WRITE);
+      // the kr always return KERN_PROTECTION_FAILURE
+      kr = KERN_PROTECTION_FAILURE;
+
+      memcpy((void *)(remap_dummy_page + ((uint64_t)address - remap_dest_page)), buffer, buffer_size);
+    }
+
+    static __typeof(vm_protect) *vm_protect_impl = nullptr;
+    if (vm_protect_impl == nullptr) {
+      vm_protect_impl = (__typeof(vm_protect) *)DobbySymbolResolver("dyld", "vm_protect");
+      if (vm_protect_impl == nullptr) {
+        vm_protect_impl = (__typeof(vm_protect) *)DobbySymbolResolver("libsystem_kernel.dylib", "_vm_protect");
+      }
+      vm_protect_impl = (__typeof(vm_protect) *)pac_sign((void *)vm_protect_impl);
+    }
+    /* [R146] 冻结包住整个 RW->写->RX 窗口：这段期间代码页短暂失去 X 权限，
+       后台线程若此刻取指会 SIGBUS。窗口内只做 vm_protect+memcpy（无用户态锁），
+       RAII 覆盖所有 return 路径。 */
+    {
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+      R146ThreadFreeze r146_freeze;
+#endif
+      kr = vm_protect_impl(self_task, remap_dest_page, page_size, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+      if (kr == KERN_SUCCESS) {
+        memcpy((void *)(patch_page + ((uint64_t)address - remap_dest_page)), buffer, buffer_size);
+        kr = vm_protect_impl(self_task, remap_dest_page, page_size, false, orig_prot);
+      }
+    }
+    KERN_RETURN_ERROR(kr, -1);
+  }
+
+#if defined(__APPLE__) && defined(TARGET_ARCH_ARM64)
+  nebula_r148_ensure_rrx(patch_page, (addr_t)address);
+#endif
+  ClearCache(address, (void *)((addr_t)address + buffer_size));
+
+  return 0;
+#endif  /* [R213] !(APPLE && ARM64) 桌面/归档段结束 */
+}

@@ -1,96 +1,108 @@
-# Ice star
+# iceInEx
 
-> **当前版本：R266（2026-12-31，开发中，无发布候选）**
-> 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
-> 不改 IPA、不改模组 DLL、不改 PC 原生联机。
+> **Ice star `iceinex` 分支**：本分支把 Ice star 的加载链替换为 iceInEx 全链（BepInEx 6 源码级 iOS 原生移植）。`main` 分支保持原加载链不动。
+
+> **BepInEx 6 完整加载链的 iOS (arm64) 全量源码级原生移植**
+> 面向调试 JIT（StikDebug / debugserver 附加，`CS_DEBUGGED`），PC 模组（含 Il2CppInterop）零改动。
+> 当前自愈链为 R261/R265 版本；CI 打包与真机验收进行中，尚无发布候选。
 
 [English](README.en.md) · [한국어](README.ko.md)
 
 ## 定位
 
-Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本体是 **AOT IL2CPP**，不是 Mono；宿主自带的 arm64 MonoVM 只负责给模组 IL 提供 JIT，游戏代码始终由 Unity 的 AOT 原生代码执行。模组代码一行不改，目标是与 PC 行为一致。
+iceInEx 是按官方 BepInEx 6 仓库魔改出的 iOS 原生加载链，不是拿 Windows-only 源码拼适配层。整条链（BepInEx、HarmonyX、MonoMod.RuntimeDetour/Utils、Il2CppInterop、Dobby、Chainloader、自编译 MonoVM 宿主）全部以源码纳入本仓库并 `ProjectReference` 联编，零链上 NuGet 二进制依赖。iOS 路径映射、UnityFramework 加载、metadata 定位、代码页翻转、ARM64 detour 全在源码层实现，不靠环境变量喂给上游。
 
-与姊妹项目 [iceInEx](https://github.com/Aiden6652/iceInEx) 的关系：iceInEx 是按官方 BepInEx 6 全链做的 iOS 原生移植；它验收通过后，其加载链会替换进 Ice star。在此之前，Ice star 继续维护并推进当前这套加载链。
+与 [Ice star](https://github.com/Aiden6652/Ice-star) 的关系：iceInEx 完工并真机正常加载后，其加载链会替换进 Ice star；在替换前 Ice star 继续维护自己那套加载链。
 
-本项目只做本地客户端技术研究，与游戏厂商及模组作者没有官方关系，不修改官方服务器。
+## 启动链
 
-## 真机进展
+```
+注入 libBepInEx6IOS.dylib（constructor 第一行裸落盘打点 → PT_TRACE_ME 清 CS_HARD）
+  └─ 8MB boot 线程 + 主线程泵 CFRunLoop（PC Doorstop 同步阻塞语义）
+  └─ 等待 CS_DEBUGGED / P_TRACED（默认 60s，BEPINEX6_JIT_WAIT_MS 可覆盖）
+  └─ JIT 写路线冒烟 E/F/G/A/B/C/D（vm_region_64 真实保护位校验）
+  └─ mach 异常端口（task + 全线程 thread 级） + stdio 管道捕获
+  └─ MonoVM（自编译 dotnet/runtime v8.0.32 + iOS JIT/W^X 补丁，MAP_JIT，纯 IL BCL）
+  └─ 链式崩溃取证 + JIT 页 SIGBUS 自愈 + R261/R265 坏跳转重定向
+  └─ dllmap: libSystem.* shim / dobby / GameAssembly* → 本 dylib / UnityFramework
+  └─ 主线程 mono_thread_attach + 加载 BepInEx/core/BepInEx.Unity.IL2CPP.dll
+       └─ IOSDoorstop.Start()
+            └─ EnvVars.SetIOS() + 原生定位 UnityFramework
+            └─ UnityPreloaderRunner.PreloaderMain()
+                 └─ Paths.cs / PlatformUtils.cs / Il2CppInteropManager.cs（iOS 原生分支）
+                 └─ IL2CPPChainloader.Initialize() → Execute() → HarmonyX → plugins
+```
 
-真机环境：iPad16,3 / iOS 18.6 / M4，已开启 JIT。
+## 源码级 iOS 改动（`upstream/BepInEx/`）
 
-| 版本 | 关键结果 |
+| 文件 | 改动 |
 |---|---|
-| R260 | AOT 反汇编定案：坏跳转来自同一条 `bl` 被劫持，改为从 `LR-4` 解 `bl imm26` 把 PC 修正到真实目标、`LR` 不动 |
-| R261 | 首次进入模组 `LoadInternal`，`PatchAll seq=339 ok=330`；收敛 W^X 取指 fault |
-| R262 | 收紧判据为「PC 与 `pc-4` 均可读且全 0」，不再误抢合法 AOT 序言；支持 `blr Xn` |
-| R263 / R264 | 发现链式信号处理中 `vm_read_overwrite` 读 UnityFramework `__TEXT` 返回成功却填 0，改为无条件 CPU 直读 `*(volatile uint32_t *)(lr-4)` |
-| R265 | 坏跳转判据扩到「PC 页永久无 X」；真机 `PatchAll seq=339 ok=330`、`Chainloader startup complete`、13 次取指 fault 全自愈、256 次坏跳转重定向成功但打满 256 上限 |
-| R266 | 坏跳转上限 256 → 4096；新增 Cecil 补丁工具，给 `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` 在 `NativeClassPtr == 0` 时回退 `GetNativeClassPointer(typeof(T))` 并回写 |
+| `BepInEx.Core/IOS/IOSPlatform.cs` | 新增：`_NSGetExecutablePath` / `NSHomeDirectory` 定位 `.app`，可写 `Documents/BepInEx` 根 |
+| `BepInEx.Core/Paths.cs` | `GameRootPath`→`Documents`，`BepInExRootPath`→`Documents/BepInEx`，`GameDataPath`→bundle/UnityFramework |
+| `BepInEx.Preloader.Core/PlatformUtils.cs` | 嵌入式 Mono 在 iOS 上报 MacOSX，改用 iOS 独占文件系统标记识别；冻结保护 + 64 位 ARM 标记 |
+| `BepInEx.Preloader.Core/EnvVars.cs` | `SetIOS()` 由托管入口直接填充，不经 Doorstop 环境变量 |
+| `Runtimes/Unity/BepInEx.Unity.IL2CPP/IOS/` | `IOSDoorstop` 原生入口、`IOSNative` UnityFramework 加载与 metadata 定位 |
+| `DoorstopEntrypoint.cs` / `UnityPreloadRunner.cs` | iOS 日志目录、跳过 Windows Mutex/MessageBox/NotifySend；Cecil BCL 路径检查 |
+| `IL2CPPChainloader.cs` / `Preloader.cs` / `Il2CppInteropManager.cs` | `GameAssembly` → `UnityFramework`；metadata 路径、关闭运行时 interop 生成与 xref |
 
-**诊断结论**：日志中的取指 fault 与坏跳转都是可自愈的运行时异常，没有 jetsam、没有 `SIGKILL`，**不是 OOM**。当前仍未达到发布标准，CI 产物仅供调试。
+## 代码页自写与坏跳转自愈
 
-## 运作方式
+- **execute-only 代码页翻转（无 brk）**：`ios-host/dobby/` 纳入从同源 Dobby commit `b0176de` 重编的三个 `.o`：`InstructionRelocationARM64.cc.patched`、`InterceptRouting.cpp.patched`、`code-patch-tool-darwin.cc.patched`（`vm_read` 整页读源 + 签名页转匿名页 + 微秒级线程冻结 + 自写分流 + `vm_write` 读回校验）。`dobby_shim.c` 只做 BepInEx 6 两段式 `DobbyPrepare`/`DobbyCommit`/`DobbyDestroy` 薄封装，移除上游 `dobby.cpp.o` 以免写回签名页崩溃。
+- **R261 W^X 取指 fault**：spin 8192 次等 Mono 活跃写窗口关闭，仅在窗口关闭且页无 X 时 `vm_protect` 翻回 R-X + `sys_icache_invalidate`，单页上限 4096。
+- **R262/R264/R265 坏跳转重定向**：`x16/x17 == PC` 且「PC 与 `pc-4` 全 0」或「PC 页 `max` 永久无 X」时，验 LR 页 R-X 且归属 UnityFramework/iceInEx，**无条件 CPU 直读 `*(volatile uint32_t*)(lr-4)`**（链式处理器中 `vm_read_overwrite` 读 shared `__TEXT` 返回成功却填 0），解 `bl imm26` / `blr Xn`，把 PC 修正到真实目标、`LR` 不动。当前上限 256，下一步同步 4096。
+- **纯托管侧**：`DetourNativeIOSPlatform.cs` 走 `BepInEx6IOS_*` 原生页翻转；`IOSUnityFramework.cs` 用 `[ModuleInitializer]` 注册 `DllImportResolver` 把 300+ `[DllImport("GameAssembly")]` 映射到 UnityFramework；`aapcs64_stub.S` + `Il2CppDetourMethodPatcher` 处理 `x8` sret 与 HFA 返回归一化。
 
-- **嵌入 MonoVM**：dylib 自带从源码交叉编译的 arm64 Mono，只跑模组 IL，不接管游戏 AOT 代码
-- **IL2CPP 桥接**：运行时解析 `libil2cpp` / UnityFramework 符号，获取类指针、方法指针与元数据
-- **Hook**：Dobby inline hook；`R60/R61/R96b` 把 `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy` 通过 shim 并入主 dylib，避免上游 `DobbyDestroy` 写回签名代码页
-- **W^X 与自写**：整页匿名化 + 线程冻结 + `MAP_JIT` 翻转，配合 `vm_protect` / `sys_icache_invalidate`，在 iOS 的 W^X 限制内完成代码页改写
-- **坏跳转重定向**：`SIGSEGV` / `SIGBUS` 链式处理器按 `x16/x17 == PC`、栈/PC 页全 0、PC 页 `max` 无 X、CPU 直读 `LR-4` 解 `bl`/`blr` 等特征识别 AOT 坏跳转，把 PC 修正到真实目标，上限 4096
-- **Cecil IL 补丁**：构建期对 `Il2CppInterop.Runtime.dll` 打幂等 IL 补丁，修 `NativeClassPtr` 为 0 的代理类解析
+## 仓库结构
 
-## 联机
-
-加载器只负责执行 PC 同款模组，不额外实现网络层。模组版本与插件一致时，联机能力来自模组本身。
-
-## 目录结构
-
-```
-src/mono_host/      Mono 嵌入宿主、W^X 页翻转、坏跳转重定向、Dobby shim
-src/mono_host/bepinex-core/   BepInEx / HarmonyX / Il2CppInterop 托管程序集
-src/mono_host/prebuilt-interop/  预生成 IL2CPP interop 程序集
-tools/              注入、重签、Cecil IL 补丁工具
-scripts/            Mono iOS 交叉编译与打包脚本
-.github/workflows/  build-ios.yml（真机 dylib）、build.yml（桌面冒烟）
-docs/               架构、排障、状态与快速上手
-```
+| 路径 | 说明 |
+|---|---|
+| `upstream/BepInEx/` | BepInEx 6 上游源码副本 + iOS 原生分支 |
+| `chain/HarmonyX/` | HarmonyX v2.10.2 源码 |
+| `chain/MonoMod/` | MonoMod v22.07.31.01 源码（含 Common 共享源码 + iOS detour 平台） |
+| `chain/Il2CppInterop/` | Il2CppInterop v1.6.0 源码（含 iOS DllImportResolver / dyld 定位） |
+| `chain/Dobby/` | Dobby `b0176de` 同源源码（供 iOS 重编） |
+| `ios-host/host.c` | iOS 原生 MonoVM 宿主 + JIT 路线探测 + 崩溃取证/SIGBUS 自愈 |
+| `ios-host/code_page.c` | 全链共用的 execute-only 代码页原语（vm_read / 签名页转匿名页 / MAP_JIT / AAPCS64 stub 生成器） |
+| `ios-host/aapcs64_stub.S` | AAPCS64 native→managed 桥接（x8 sret / HFA 返回归一化） |
+| `ios-host/dobby_shim.c` | Dobby 两段式 API 桥接 |
+| `ios-host/dobby/` | iOS arm64 `libdobby.a`、源码补丁、重编脚本 |
+| `ios-host/mono/build_mono_ios.sh` | 从 dotnet/runtime v8.0.32 自编译 patched MonoVM |
+| `ios-host/build-ios.sh` | 自编译 MonoVM、重编 Dobby、链接 dylib、组装 core 包 |
+| `.github/workflows/build-ios.yml` | Actions：全链源码联编 + 自编译 MonoVM（带缓存）+ 交叉编译 iOS 宿主，产出 `iceInEx` |
 
 ## 构建
 
-CI 的 **iOS 交叉编译 (arm64)** 工作流产出 `libnebula_standard.dylib`（artifact：`nebula-il2cpp-host-ios`）。
+推送 `main` 即触发 Actions（**Build iceInEx**），下载 `iceInEx` artifact：
 
-本地构建需要 macOS + Xcode iPhoneOS SDK：
-
-```bash
-bash scripts/build_mono_ios.sh
-bash src/mono_host/build_ios.sh "$HOME/mono-installs"
+```
+libBepInEx6IOS.dylib
+BepInEx/core/*.dll        # .NET 8 纯 IL BCL + BepInEx 6 全链 + 依赖
+BepInEx/config/BepInEx.cfg
+native/libSystem.*.dylib  # fallback
 ```
 
-`build_ios.sh` 会强制校验 `mono_jit_init`、`DobbyHook`、`DobbyPrepare`、`DobbyDestroy`、`_SystemNative_IsATty`、`kernel32` no-op stub 等符号，缺任何一个都拒绝产出，并且要求产物目录只有一个 `.dylib`。
+## 部署
 
-## 注入与签名
+1. 脱壳目标 IPA，把 `libBepInEx6IOS.dylib` 注入 `*.app/`
+2. 把 `BepInEx/core/` 拷进 `*.app/BepInEx/core/`（只读 bundle，宿主首次启动时同步到 `Documents/BepInEx/core`）
+3. 重签名（`com.apple.private.skip-library-validation`、`dynamic-codesigning`）
+4. 调试 JIT 附加后启动 App
+5. 插件放 `$HOME/Documents/BepInEx/plugins/`，宿主日志在 `$HOME/Documents/BepInEx/iceInEx-host.log`
 
-```bash
-./tools/inject.sh <脱壳IPA>
-```
+## 宿主环境变量（仅宿主自身）
 
-签名必须带 `com.apple.private.skip-library-validation`，否则 iOS 不加载注入的 dylib（游戏能开、模组完全没效果）。启动时需要附加调试器开启 JIT（见 [快速上手](QUICKSTART.md)）。
+| 变量 | 作用 |
+|---|---|
+| `BEPINEX6_JIT_WAIT_MS` | 等待调试器附加超时（默认 60000ms） |
+| `BEPINEX6_IOS_UNITY_FRAMEWORK` | 手动指定 UnityFramework 路径（默认自动查找） |
 
 ## 文档
 
+- [移植清单](PORTING.md)
 - [快速上手](QUICKSTART.md)
-- [架构设计](docs/ARCHITECTURE.md)
-- [日志与排障](docs/TROUBLESHOOTING.md)
-- [真机状态与验收](docs/STATUS.md)
 
 ## 第三方组件
 
-宿主 dylib 编译进以下开源组件，各自遵守其许可证：
-
-- Mono 运行时：MIT
-- Dobby（inline hook）：Apache-2.0
-
-模组侧的 BepInEx、HarmonyX、Il2CppInterop 不由本仓库分发，许可证见各自上游。
-
-## 许可证
-
-GPL-3.0-only，见 [LICENSE](LICENSE)。
+- BepInEx 6 — LGPL-2.1-only
+- .NET 8 MonoVM (`Microsoft.NETCore.App.Runtime.Mono.*`) — MIT
+- Dobby (jmpews/Dobby, `b0176de`) + iOS execute-only 补丁

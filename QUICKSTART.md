@@ -1,62 +1,58 @@
 # 快速上手
 
-> 适用于已开启 JIT 的非越狱 iOS 设备（iPad / iPhone），以及一台用于注入重签的 macOS 或 Windows 电脑。
-> 当前仍为开发版，产物仅供调试，不是发布候选。
+> 面向非越狱 iOS 设备（iPad / iPhone）+ 调试 JIT，以及注入重签用的 macOS 或 Windows 电脑。
+> 当前自愈链为 R261/R265 版本，CI 打包与真机验收进行中，尚无发布候选。
 
 [English](QUICKSTART.en.md) · [한국어](QUICKSTART.ko.md)
 
-## 1. 拿宿主 dylib
+## 1. 拿产物
 
-从本仓库 GitHub Actions 的 **iOS 交叉编译 (arm64)** 工作流下载 artifact `nebula-il2cpp-host-ios`，解压得到 `libnebula_standard.dylib`。
+推送 `main` 触发 **Build iceInEx** 工作流，下载 `iceInEx` artifact，解压得到：
 
-也可以本地编译（需 macOS + Xcode iPhoneOS SDK）：
-
-```bash
-bash scripts/build_mono_ios.sh
-bash src/mono_host/build_ios.sh "$HOME/mono-installs"
+```
+libBepInEx6IOS.dylib
+BepInEx/core/*.dll
+BepInEx/config/BepInEx.cfg
+native/libSystem.*.dylib
 ```
 
 ## 2. 准备脱壳 IPA
 
-需要目标游戏的**脱壳（已解密）IPA**，并且未做二次加密。把 `libnebula_standard.dylib` 和 BepInEx 目录（`BepInEx/core/`、`BepInEx/plugins/` 等）准备好。
+需要目标游戏的**脱壳（已解密）IPA**。把 `libBepInEx6IOS.dylib` 注入 `*.app/`，并把 `BepInEx/core/` 拷到 `*.app/BepInEx/core/`（只读 bundle，宿主首次启动同步到 `Documents/BepInEx/core`）。
 
-## 3. 注入并重签
+## 3. 重签
 
-```bash
-./tools/inject.sh <脱壳IPA>
-```
+签名必须包含：
 
-签名 entitlement 必须包含：
+- `com.apple.private.skip-library-validation`：否则 iOS 拒绝加载注入的 dylib
+- `dynamic-codesigning`：允许调试 JIT 所需的代码签名映射
 
-- `com.apple.private.skip-library-validation`：否则 iOS 拒绝加载注入的 dylib，表现为游戏能开但模组无效果
-- `get-task-allow`：允许调试器附加以开启 JIT
-
-用 SideStore / Sideloadly / LiveContainer 等侧载安装。
+用 SideStore / Sideloadly / LiveContainer 侧载安装。
 
 ## 4. 开启 JIT 并启动
 
-启动时附加调试器以让系统置 `CS_DEBUGGED`，iOS 随之允许 JIT（可用已配好的 StikDebug 脚本 `scripts/StikDebug-Nebula.js` 或等价调试器附加方式）。
+附加调试器（StikDebug / debugserver）让系统置 `CS_DEBUGGED` 后再启动 App。宿主默认等待 60 秒，可用 `BEPINEX6_JIT_WAIT_MS` 调整；`BEPINEX6_IOS_UNITY_FRAMEWORK` 可手动指定 UnityFramework 路径。
 
-## 5. 看日志
+## 5. 放插件与看日志
 
-宿主日志走 syslog 与设备 `Documents/` 下的日志文件。真机验收时重点看这些标记：
+- 插件放 `$HOME/Documents/BepInEx/plugins/`，配置在 `$HOME/Documents/BepInEx/config/`
+- 宿主日志：`$HOME/Documents/BepInEx/iceInEx-host.log`（`.prev` 轮转保留上一次崩溃现场）
+- 异常日志落 `Documents/BepInEx`
+
+日志关键标记：
 
 | 标记 | 含义 |
 |---|---|
-| `[host][R266]` | 当前宿主版本 banner |
-| `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |
-| `Chainloader startup complete` | BepInEx 链加载器完成 |
-| `[R261] 取指fault` | W^X 取指异常，由页翻转自愈 |
-| `[R260] 坏跳转重定向` / `[R264] LR-4直读` | AOT 坏跳转重定向到真实目标 |
-| `[R266]` Cecil 补丁日志 | `TryCast` / `UnboxUnsafe` 的 `NativeClassPtr` 回退生效 |
-
-出现取指 fault 与坏跳转日志本身不代表崩溃，详细判读见 [日志与排障](docs/TROUBLESHOOTING.md)。
+| `chained crash handlers installed` | R261 W^X 取指 fault + R265 坏跳转重定向已启用 |
+| `[R261] 取指fault #N` | W^X 页无 X，已翻回 R-X 自愈 |
+| `[R265] 坏跳转重定向 kind=...` | PC 已修正到真实 AOT 目标，`(n=%d/256)` 为当前计数 |
+| `[BepInEx6IOS] ReadCode FAILED` | `vm_read` 读 execute-only 页失败，需查页保护 |
 
 ## 常见坑
 
-- **游戏能开、模组没反应**：签名缺 `com.apple.private.skip-library-validation`
-- **没能开 JIT**：调试器未附加，或 `get-task-allow` 缺失
-- **没找到 BepInEx 目录**：确认 `Documents/BepInEx` 或 IPA 内对应路径已放入 core / plugins
-- **不是 OOM**：没有 jetsam / `SIGKILL` 时，取指 fault 与坏跳转属于可自愈异常，不要按内存不足处理
+- **游戏能开、模组没效果**：签名缺 `com.apple.private.skip-library-validation`，或未附加调试器开 JIT
+- **宿主卡在等待 JIT**：60 秒内没等到 `CS_DEBUGGED`，检查侧载方式与调试器附加时机
+- **找不到 `global-metadata.dat`**：不同 Unity 版本布局不同，`IOSNative.FindGlobalMetadata()` 已做多布局搜索
+- **不是 OOM**：没有 jetsam / `SIGKILL` 时，取指 fault 与坏跳转是可自愈异常，不要按内存不足处理
 
-更详细的机制见 [架构设计](docs/ARCHITECTURE.md)。
+机制细节见 [移植清单](PORTING.md)。

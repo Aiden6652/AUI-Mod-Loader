@@ -1,62 +1,58 @@
 # Quick start
 
-> For non-jailbroken iOS devices (iPad / iPhone) with JIT enabled, plus a macOS or Windows machine for injection and re-signing.
-> This is a development build; artifacts are for debugging, not a release candidate.
+> For non-jailbroken iOS devices (iPad / iPhone) with debug JIT, plus a macOS or Windows machine for injection and re-signing.
+> The current self-heal chain is R261/R265; CI packaging and on-device verification are in progress, no release candidate yet.
 
 [简体中文](QUICKSTART.md) · [한국어](QUICKSTART.ko.md)
 
-## 1. Get the host dylib
+## 1. Get the artifact
 
-Download artifact `nebula-il2cpp-host-ios` from the **iOS 交叉编译 (arm64)** workflow in GitHub Actions and unzip `libnebula_standard.dylib`.
+Pushing `main` triggers the **Build iceInEx** workflow; download the `iceInEx` artifact and unzip:
 
-Or build locally (requires macOS + Xcode iPhoneOS SDK):
-
-```bash
-bash scripts/build_mono_ios.sh
-bash src/mono_host/build_ios.sh "$HOME/mono-installs"
+```
+libBepInEx6IOS.dylib
+BepInEx/core/*.dll
+BepInEx/config/BepInEx.cfg
+native/libSystem.*.dylib
 ```
 
 ## 2. Prepare a decrypted IPA
 
-You need a **decrypted (unencrypted) IPA** of the target game without secondary encryption. Prepare `libnebula_standard.dylib` and the BepInEx directory (`BepInEx/core/`, `BepInEx/plugins/`, etc.).
+You need a **decrypted (unencrypted) IPA** of the target game. Inject `libBepInEx6IOS.dylib` into `*.app/` and copy `BepInEx/core/` into `*.app/BepInEx/core/` (read-only bundle; the host syncs to `Documents/BepInEx/core` on first launch).
 
-## 3. Inject and re-sign
+## 3. Re-sign
 
-```bash
-./tools/inject.sh <decryptedIPA>
-```
+The signature must include:
 
-Required signing entitlements:
+- `com.apple.private.skip-library-validation`: otherwise iOS refuses to load the injected dylib
+- `dynamic-codesigning`: required for debug JIT code-signing mappings
 
-- `com.apple.private.skip-library-validation`: without it iOS refuses to load the injected dylib (the game opens but the mod does nothing)
-- `get-task-allow`: allows a debugger to attach and enable JIT
-
-Install by sideloading with SideStore / Sideloadly / LiveContainer.
+Install via SideStore / Sideloadly / LiveContainer.
 
 ## 4. Enable JIT and launch
 
-Attach a debugger at launch so the system sets `CS_DEBUGGED` and iOS allows JIT (use the preconfigured `scripts/StikDebug-Nebula.js` or an equivalent debugger attach flow).
+Attach a debugger (StikDebug / debugserver) so the system sets `CS_DEBUGGED`, then launch the app. The host waits 60 seconds by default (`BEPINEX6_JIT_WAIT_MS` overrides); `BEPINEX6_IOS_UNITY_FRAMEWORK` can specify the UnityFramework path manually.
 
-## 5. Read the logs
+## 5. Plugins and logs
 
-Host logs go to syslog and to log files under `Documents/` on the device. Key markers for on-device verification:
+- Plugins: `$HOME/Documents/BepInEx/plugins/`, configs: `$HOME/Documents/BepInEx/config/`
+- Host log: `$HOME/Documents/BepInEx/iceInEx-host.log` (`.prev` rotation keeps the previous crash scene)
+- Exception logs go to `Documents/BepInEx`
+
+Key log markers:
 
 | Marker | Meaning |
 |---|---|
-| `[host][R266]` | Current host version banner |
-| `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |
-| `Chainloader startup complete` | BepInEx chainloader finished |
-| `[R261] 取指fault` | W^X instruction-fetch fault, self-healed by page flip |
-| `[R260] 坏跳转重定向` / `[R264] LR-4直读` | Bad AOT branch redirected to the real target |
-| `[R266]` Cecil patch log | `TryCast` / `UnboxUnsafe` `NativeClassPtr` fallback active |
-
-Instruction-fetch faults and bad-branch log lines by themselves do not mean a crash. See [Logs and troubleshooting](docs/TROUBLESHOOTING.en.md).
+| `chained crash handlers installed` | R261 W^X fetch-fault + R265 bad-branch redirect active |
+| `[R261] 取指fault #N` | W^X page lacks X, flipped back to R-X and self-healed |
+| `[R265] 坏跳转重定向 kind=...` | PC corrected to the real AOT target; `(n=%d/256)` is the current count |
+| `[BepInEx6IOS] ReadCode FAILED` | `vm_read` failed on an execute-only page; check page protection |
 
 ## Common pitfalls
 
-- **Game opens, mod does nothing**: signature is missing `com.apple.private.skip-library-validation`
-- **JIT not enabled**: debugger not attached, or `get-task-allow` missing
-- **BepInEx directory not found**: confirm `Documents/BepInEx` or the matching path inside the IPA contains core / plugins
-- **Not OOM**: without jetsam / `SIGKILL`, instruction-fetch faults and bad branches are self-healing — do not treat this as memory exhaustion
+- **Game opens, mod does nothing**: missing `com.apple.private.skip-library-validation`, or debugger not attached for JIT
+- **Host stuck waiting for JIT**: `CS_DEBUGGED` not received within 60s; check sideload method and debugger attach timing
+- **`global-metadata.dat` not found**: Unity layouts differ; `IOSNative.FindGlobalMetadata()` performs a multi-layout search
+- **Not OOM**: without jetsam / `SIGKILL`, fetch faults and bad branches are self-healing — do not treat this as memory exhaustion
 
-For the underlying mechanisms, see [Architecture](docs/ARCHITECTURE.en.md).
+For mechanisms, see the [Porting checklist](PORTING.en.md).
