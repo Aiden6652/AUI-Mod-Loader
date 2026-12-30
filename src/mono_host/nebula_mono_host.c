@@ -4904,6 +4904,9 @@ static void *boot_thread_impl(void *arg) {
         log_try("/var/mobile/nebula_host.txt");
         hlog("[host] === boot start ===");
         hlog("[host] BUILD=%s", NEBULA_BUILD_TAG_STR);
+        hlog("[host][u001] ===== U001 通用加载器分支：加载入口改 UniversalExecute（任意 BepInEx6 IL2CPP 插件包）=====");
+        hlog("[host][u001] nebula_r56_invoke_manual_execute 优先调 UniversalExecute（PreloadInteropAssemblies+Execute），找不到回退 NebulaManualExecute(NOS)。");
+        hlog("[host][u001] 本分支与 main 分开发布：main 仍 NOS-only，本分支通用。IL2CPPChainloader.dll 由 tools/patch_universal_execute 加通用入口。\n");
         /* [R254] 兼容性收集：30 台不同 iOS/设备各跑一次时，一行结构化设备信息
            让日志直接可分组(hw.machine / iOS 版本 / 内核 / csflags / JIT 状态)，
            零行为改变，只读 sysctl + csops，不碰任何 hook/权限。 */
@@ -6244,26 +6247,36 @@ static void nebula_r56_invoke_manual_execute(void) {
         fflush(NULL);
         return;
     }
-    MonoMethod *m = mono_class_get_method_from_name(k, "NebulaManualExecute", 0);
+    /* [U001] 通用加载入口：优先 UniversalExecute（任意 BepInEx6 插件包），
+       找不到再回退 NebulaManualExecute（老 NOS 版 DLL）—— 同一份宿主两用。 */
+    MonoMethod *m = mono_class_get_method_from_name(k, "UniversalExecute", 0);
+    const char *entry_name = "UniversalExecute";
     if (!m) {
-        printf("[host][r56] !! 找不到 NebulaManualExecute() —— 内嵌 DLL 不是 r56 版？\n");
+        m = mono_class_get_method_from_name(k, "NebulaManualExecute", 0);
+        entry_name = "NebulaManualExecute";
+    }
+    if (!m) {
+        printf("[host][r56] !! 找不到 UniversalExecute / NebulaManualExecute() —— 内嵌 DLL 不是适配版？\n");
         fflush(NULL);
         return;
     }
+    printf("[host][u001] 加载入口选定: %s —— %s\n", entry_name,
+           strcmp(entry_name, "UniversalExecute") ? "NOS 兼容回退" : "通用加载器(任意 BepInEx6 插件包)");
+    fflush(NULL);
 
     /* [R82] 进程过滤器已由 IL 补丁恒放行（带不带空格都认），这里仅打印真实进程名
        作诊断；不再硬编码覆盖 Paths.ProcessName。 */
     nebula_fix_process_name(g_r56_domain);
 
-    printf("[host][r56] 已定位 NebulaManualExecute()，开始 mono_runtime_invoke（扫 plugins / 加载 NOS）\n");
+    printf("[host][r56] 已定位 %s()，开始 mono_runtime_invoke（扫 plugins / 加载模组）\n", entry_name);
     fflush(NULL);
     g_r97b_stage = R97B_ST_EXEC;                 /* [R97b] 心跳：进入扫 plugins / PatchAll */
-    printf("[r97b][stage] 进入 NebulaManualExecute（此后 seq 是否推进，由心跳每秒自证）\n");
+    printf("[r97b][stage] 进入 %s（此后 seq 是否推进，由心跳每秒自证）\n", entry_name);
     fflush(NULL);
     MonoObject *exc = NULL;
     mono_runtime_invoke(m, NULL, NULL, &exc);
     g_r97b_stage = R97B_ST_DONE;                 /* [R97b] Execute 已返回 */
-    printf("[r97b][stage] NebulaManualExecute 已返回，patch 终值 seq=%u ok=%u down=%u\n",
+    printf("[r97b][stage] %s 已返回，patch 终值 seq=%u ok=%u down=%u\n", entry_name,
            g_r97b_patch_seq, g_r97b_patch_ok, g_r97b_patch_down);
     /* [R214] PatchAll 全部装完 —— 兜底 flush 尾部不足阈值(48)的排队 hook。
        阈值触发的批次此前已逐批 flush；这里把最后 <48 个一次写完。
