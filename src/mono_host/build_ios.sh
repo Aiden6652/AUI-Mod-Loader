@@ -1171,6 +1171,28 @@ else
   echo "   [R246] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R266] R265 真机 ConvertDelegate<UnityAction`2> ArgumentException 根治：
+#   Il2CppObjectBase.TryCast<T>() 直接读 Il2CppClassPointerStore<T>.NativeClassPtr，
+#   为 0 就抛 "{T} is not an Il2Cpp reference type"。R197 SKIP 了 Il2CppSystem.Object
+#   cctor -> CPS<Il2CppSystem.Object>.NativeClassPtr 恒 0；R230 只修了
+#   GetNativeClassPointer(Type) 直取，TryCast/UnboxUnsafe 绕开了它。
+#   在 TryCast<T> / UnboxUnsafe<T> 入口注入 NativeClassPtr=0 时回退
+#   GetNativeClassPointer(typeof(T)) 回写，正常路径零语义变化；内置幂等与栈前缀自检。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D266_PROJ="$ROOT/../../tools/patch_trycast_classptr/patch_trycast_classptr.csproj"
+  if [ -f "$D266_PROJ" ]; then
+    echo "   [R266] TryCast<T>/UnboxUnsafe<T> 补齐 NativeClassPtr=0 直取回退（幂等）..."
+    dotnet run --project "$D266_PROJ" -c Release -- \
+      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
+      { echo "   [R266] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R266] ✗ 找不到 $D266_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R266] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]
