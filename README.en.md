@@ -17,7 +17,7 @@ Relation to [Ice star](https://github.com/Aiden6652/Ice-star): once iceInEx is c
 ## Startup chain
 
 ```
-Inject libBepInEx6IOS.dylib (raw disk write marker on constructor line 1 → PT_TRACE_ME clears CS_HARD)
+Inject libiceinex.dylib (raw disk write marker on constructor line 1 → PT_TRACE_ME clears CS_HARD)
   └─ 8MB boot thread + main-thread CFRunLoop pump (PC Doorstop synchronous blocking semantics)
   └─ Wait for CS_DEBUGGED / P_TRACED (default 60s, overridable by BEPINEX6_JIT_WAIT_MS)
   └─ JIT write-route smoke E/F/G/A/B/C/D (vm_region_64 real protection checks)
@@ -25,7 +25,7 @@ Inject libBepInEx6IOS.dylib (raw disk write marker on constructor line 1 → PT_
   └─ MonoVM (self-built dotnet/runtime v8.0.32 + iOS JIT/W^X patches, MAP_JIT, pure IL BCL)
   └─ Chained crash forensics + JIT page SIGBUS self-heal + R261/R265 bad-branch redirect
   └─ dllmap: libSystem.* shim / dobby / GameAssembly* → this dylib / UnityFramework
-  └─ Main thread mono_thread_attach + load BepInEx/core/BepInEx.Unity.IL2CPP.dll
+  └─ Main thread mono_thread_attach + load iceinex/core/BepInEx.Unity.IL2CPP.dll
        └─ IOSDoorstop.Start()
             └─ EnvVars.SetIOS() + native UnityFramework discovery
             └─ UnityPreloaderRunner.PreloaderMain()
@@ -50,7 +50,7 @@ Inject libBepInEx6IOS.dylib (raw disk write marker on constructor line 1 → PT_
 - **execute-only code-page flipping (no brk)**: `ios-host/dobby/` includes three `.o` files rebuilt from the matching Dobby commit `b0176de`: `InstructionRelocationARM64.cc.patched`, `InterceptRouting.cpp.patched`, `code-patch-tool-darwin.cc.patched` (`vm_read` whole-page source read + signed page to anonymous page + microsecond thread freeze + self-write routing + `vm_write` read-back verification). `dobby_shim.c` only wraps BepInEx 6 two-phase `DobbyPrepare`/`DobbyCommit`/`DobbyDestroy`; upstream `dobby.cpp.o` is removed to avoid write-back crashes.
 - **R261 W^X instruction-fetch fault**: spins 8192 times waiting for Mono's active write window to close; only when closed and the page lacks X does it `vm_protect` back to R-X + `sys_icache_invalidate`, cap 4096 per page.
 - **R262/R264/R265 bad-branch redirect**: when `x16/x17 == PC` and ("PC and `pc-4` all zero" or "PC page `max` permanently non-executable"), verifies LR page is R-X and belongs to UnityFramework/iceInEx, then **unconditionally CPU-reads `*(volatile uint32_t*)(lr-4)`** (`vm_read_overwrite` on shared `__TEXT` returns success but fills zeros in chained handlers), decodes `bl imm26` / `blr Xn`, and corrects PC to the real target while leaving `LR` untouched. Current cap 256; next step syncs to 4096.
-- **Managed side**: `DetourNativeIOSPlatform.cs` uses `BepInEx6IOS_*` native page flipping; `IOSUnityFramework.cs` registers `DllImportResolver` via `[ModuleInitializer]` to map 300+ `[DllImport("GameAssembly")]` to UnityFramework; `aapcs64_stub.S` + `Il2CppDetourMethodPatcher` handle `x8` sret and HFA return normalization.
+- **Managed side**: `DetourNativeIOSPlatform.cs` uses `iceinex_*` native page flipping; `IOSUnityFramework.cs` registers `DllImportResolver` via `[ModuleInitializer]` to map 300+ `[DllImport("GameAssembly")]` to UnityFramework; `aapcs64_stub.S` + `Il2CppDetourMethodPatcher` handle `x8` sret and HFA return normalization.
 
 ## Repository layout
 
@@ -68,26 +68,26 @@ Inject libBepInEx6IOS.dylib (raw disk write marker on constructor line 1 → PT_
 | `ios-host/dobby/` | iOS arm64 `libdobby.a`, source patches, rebuild script |
 | `ios-host/mono/build_mono_ios.sh` | Self-build patched MonoVM from dotnet/runtime v8.0.32 |
 | `ios-host/build-ios.sh` | Self-build MonoVM, rebuild Dobby, link dylib, assemble core package |
-| `.github/workflows/build-ios.yml` | Actions: full-chain source build + cached MonoVM + iOS host cross-compile, outputs `iceInEx` |
+| `.github/workflows/build-ios.yml` | Actions: full-chain source build + cached MonoVM + iOS host cross-compile, outputs `iceinex` |
 
 ## Building
 
-Pushing `main` triggers Actions (**Build iceInEx**); download the `iceInEx` artifact:
+Pushing the `iceinex` branch triggers Actions (**Ice star (iceinex chain)**); download the `iceinex` artifact:
 
 ```
-libBepInEx6IOS.dylib
-BepInEx/core/*.dll        # .NET 8 pure IL BCL + full BepInEx 6 chain + dependencies
-BepInEx/config/BepInEx.cfg
+libiceinex.dylib
+iceinex/core/*.dll        # .NET 8 pure IL BCL + full BepInEx 6 chain + dependencies
+iceinex/config/iceinex.cfg
 native/libSystem.*.dylib  # fallback
 ```
 
 ## Deployment
 
-1. Decrypt the target IPA and inject `libBepInEx6IOS.dylib` into `*.app/`
-2. Copy `BepInEx/core/` into `*.app/BepInEx/core/` (read-only bundle; host syncs to `Documents/BepInEx/core` on first launch)
+1. Decrypt the target IPA and inject `libiceinex.dylib` into `*.app/`
+2. Copy `iceinex/core/` into `*.app/iceinex/core/` (read-only bundle; host syncs to `Documents/iceinex/core` on first launch)
 3. Re-sign with `com.apple.private.skip-library-validation` and `dynamic-codesigning`
 4. Attach debug JIT, then launch the app
-5. Plugins go to `$HOME/Documents/BepInEx/plugins/`; host log is `$HOME/Documents/BepInEx/iceInEx-host.log`
+5. Plugins go to `$HOME/Documents/iceinex/plugins/`; host log is `$HOME/Documents/iceinex/iceinex-host.log`
 
 ## Host environment variables (host only)
 

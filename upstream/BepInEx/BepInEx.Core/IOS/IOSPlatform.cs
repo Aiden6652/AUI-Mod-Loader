@@ -62,10 +62,10 @@ public static class IOSPlatform
     }
 
     /// <summary>
-    ///     Writable BepInEx root: &lt;container&gt;/Documents/BepInEx.
+    ///     Writable BepInEx root: &lt;container&gt;/Documents/iceinex.
     ///     The .app bundle itself is code-signed read-only.
     /// </summary>
-    public static string BepInExRootPath => Path.Combine(DocumentsPath, "BepInEx");
+    public static string BepInExRootPath => Path.Combine(DocumentsPath, "iceinex");
 
     /// <summary>
     ///     UnityFramework Mach-O location inside the app bundle.

@@ -20,21 +20,21 @@ namespace MonoMod.RuntimeDetour.Platforms {
             Inner.ShouldFlushICache = false; // Flushed via sys_icache_invalidate in the host.
         }
 
-        private const string Host = "BepInEx6IOS";
+        private const string Host = "iceinex";
 
-        [DllImport(Host, EntryPoint = "BepInEx6IOS_ReadCode", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(Host, EntryPoint = "iceinex_ReadCode", CallingConvention = CallingConvention.Cdecl)]
         private static extern int ReadCode(IntPtr src, byte[] dst, int size);
 
-        [DllImport(Host, EntryPoint = "BepInEx6IOS_WriteTrampoline", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(Host, EntryPoint = "iceinex_WriteTrampoline", CallingConvention = CallingConvention.Cdecl)]
         private static extern int WriteTrampoline(IntPtr dst, byte[] src, int size);
 
-        [DllImport(Host, EntryPoint = "BepInEx6IOS_MakeWritable", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(Host, EntryPoint = "iceinex_MakeWritable", CallingConvention = CallingConvention.Cdecl)]
         private static extern int MakeWritableNative(IntPtr addr, int size);
 
-        [DllImport(Host, EntryPoint = "BepInEx6IOS_MakeExecutable", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(Host, EntryPoint = "iceinex_MakeExecutable", CallingConvention = CallingConvention.Cdecl)]
         private static extern int MakeExecutableNative(IntPtr addr, int size);
 
-        [DllImport(Host, EntryPoint = "BepInEx6IOS_FlushICache", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport(Host, EntryPoint = "iceinex_FlushICache", CallingConvention = CallingConvention.Cdecl)]
         private static extern void FlushICacheNative(IntPtr addr, int size);
 
         [DllImport("libSystem.dylib", EntryPoint = "mmap", CallingConvention = CallingConvention.Cdecl)]

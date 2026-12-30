@@ -1,4 +1,4 @@
-// BepInEx6-iOS — native MonoVM host (iOS arm64, debug JIT)
+// iceinex — native MonoVM host (iOS arm64, debug JIT)
 //
 // Native runtime infrastructure (JIT capability, CS_HARD clearing, mach/BSD
 // crash forensics, SIGBUS JIT-page self-heal, MAP_JIT write-route smoke test,
@@ -7,7 +7,7 @@
 // game/time-slot/blob/cctor logic, keep the generic iOS MonoVM runtime).
 //
 // Boot chain (source-level iOS native port of BepInEx 6, no compatibility layer):
-//   injected libBepInEx6IOS.dylib
+//   injected libiceinex.dylib
 //     -> constructor: R193 trace + R160 PT_TRACE_ME (clear CS_HARD) + async main queue
 //     -> wait for debug JIT (CS_DEBUGGED / P_TRACED)
 //     -> MAP_JIT write-route smoke test (E/F/G/A/B/C/D)
@@ -15,7 +15,7 @@
 //     -> Dobby iOS execute-only flip linked in (vm_read + anonymous page + vm_write), no brk
 //     -> mono_dllmap_insert for dobby / libSystem.* / GameAssembly -> UnityFramework
 //     -> mono_jit_init_version + chained crash handlers + mach exception ports
-//     -> load BepInEx/core/BepInEx.Unity.IL2CPP.dll
+//     -> load iceinex/core/BepInEx.Unity.IL2CPP.dll
 //     -> invoke BepInEx.Unity.IL2CPP.IOSDoorstop.Start()
 //     -> upstream BepInEx 6 chain runs on iOS with PC mods unchanged
 //
@@ -116,12 +116,12 @@ static void neb_trace(const char *msg) {
         int n = 0;
         const char *home = NSHomeDirectory();
         if (home && *home) {
-            snprintf(p0, sizeof(p0), "%s/Documents/BepInEx/BepInEx6-iOS-trace.txt", home); cands[n++] = p0;
-            snprintf(p1, sizeof(p1), "%s/Library/Caches/BepInEx6-iOS-trace.txt", home);    cands[n++] = p1;
+            snprintf(p0, sizeof(p0), "%s/Documents/iceinex/iceinex-trace.txt", home); cands[n++] = p0;
+            snprintf(p1, sizeof(p1), "%s/Library/Caches/iceinex-trace.txt", home);    cands[n++] = p1;
         }
-        cands[n++] = "/var/mobile/Documents/BepInEx6-iOS-trace.txt";
-        cands[n++] = "/var/mobile/Library/Caches/BepInEx6-iOS-trace.txt";
-        cands[n++] = "/tmp/BepInEx6-iOS-trace.txt";
+        cands[n++] = "/var/mobile/Documents/iceinex-trace.txt";
+        cands[n++] = "/var/mobile/Library/Caches/iceinex-trace.txt";
+        cands[n++] = "/tmp/iceinex-trace.txt";
         for (int i = 0; i < n; i++) {
             int fd = open(cands[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
             if (fd >= 0) { g_trace_fd = fd; break; }
@@ -150,7 +150,7 @@ static void hlog(const char *fmt, ...) {
     neb_trace(g_last_buf);
     if (g_log) os_log(g_log, "%{public}s", g_last_buf);
     if (g_logfp) { fprintf(g_logfp, "%s\n", g_last_buf); fflush(g_logfp); }
-    printf("[BepInEx6-iOS] %s\n", g_last_buf);
+    printf("[iceinex] %s\n", g_last_buf);
     fflush(stdout);
 }
 
@@ -622,7 +622,7 @@ static int probe_jit_write_route(void) {
 }
 
 static int g_jit_route = 0;
-int BepInEx6IOS_JitWriteRoute(void) { return g_jit_route; }
+int iceinex_JitWriteRoute(void) { return g_jit_route; }
 
 /* ===========================================================================
  * AUI R158/R220/R221: chained crash diagnostics + SIGBUS JIT-page self-heal.
@@ -697,7 +697,7 @@ static void log_crash(int sig, siginfo_t *si, void *ucv) {
 }
 
 /* [R265-port] Full AUI on-device verified self-heal chain, ported into the
- * BepInEx6-iOS host architecture:
+ * iceinex host architecture:
  *   - R261 W^X fetch fault: spin 8192 (~819ms) for Mono active write window,
  *     NEVER flip while the window is still open; only flip R-X if page has no X.
  *   - R262/R264/R265 bad branch: when PC is hijacked to a zeroed stack page OR
@@ -732,7 +732,7 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
     Dl_info di;
     if (!dladdr((void *)lr, &di) || !di.dli_fname ||
         !(strstr(di.dli_fname, "UnityFramework") ||
-          strstr(di.dli_fname, "BepInEx6IOS"))) return 0;
+          strstr(di.dli_fname, "iceinex"))) return 0;
 
     uint32_t pcins = 1, pcins_m4 = 1;
     mach_msg_type_number_t rp = 0, rp_m4 = 0;
@@ -781,7 +781,7 @@ static int try_heal_bad_branch(int sig, siginfo_t *si, void *ucv) {
         (bt.shared == 1 ||
          (dladdr((void *)target, &dt) && dt.dli_fname &&
           (strstr(dt.dli_fname, "UnityFramework") ||
-           strstr(dt.dli_fname, "BepInEx6IOS"))))) {
+           strstr(dt.dli_fname, "iceinex"))))) {
         ss->__pc = target;
         g_r265_rescues++;
         hlog("[R265] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s max=0x%x sig=%d (n=%d/256)",
@@ -1015,13 +1015,13 @@ static void setup_dllmaps(const char *self, const char *unity_framework) {
     if (file_exists(sec_path))
         mono_dllmap_insert(NULL, "libSystem.Net.Security.Native", NULL, sec_path, NULL);
 
-    // [DllImport("dobby")] and [DllImport("BepInEx6IOS")] resolve to the
+    // [DllImport("dobby")] and [DllImport("iceinex")] resolve to the
     // statically linked iOS arm64 Dobby + code-page primitives in this dylib.
     static const char *dobby_names[] = { "dobby", "libdobby", "dobby.dll", NULL };
     for (int i = 0; dobby_names[i]; i++)
         mono_dllmap_insert(NULL, dobby_names[i], NULL, self, NULL);
-    mono_dllmap_insert(NULL, "BepInEx6IOS", NULL, self, NULL);
-    hlog("dllmap: dobby* + BepInEx6IOS -> self");
+    mono_dllmap_insert(NULL, "iceinex", NULL, self, NULL);
+    hlog("dllmap: dobby* + iceinex -> self");
 
     if (unity_framework[0]) {
         // AUI R133: covers InjectorHelpers NativeLibrary.Load("GameAssembly").
@@ -1051,9 +1051,9 @@ static void *boot_thread(void *arg) {
     const char *home = NSHomeDirectory();
     if (!home || !*home) home = getenv("HOME");
     if (!home || !*home) home = "/var/mobile";
-    snprintf(homepage, sizeof(homepage), "%s/Documents/BepInEx", home);
+    snprintf(homepage, sizeof(homepage), "%s/Documents/iceinex", home);
     char root_log[1024];
-    snprintf(root_log, sizeof(root_log), "%s/iceInEx-host.log", homepage);
+    snprintf(root_log, sizeof(root_log), "%s/iceinex-host.log", homepage);
     log_open(root_log);
     neb_capture_stdio();
 
@@ -1071,7 +1071,7 @@ static void *boot_thread(void *arg) {
     mkdirs(core); mkdirs(cfgdir); mkdirs(plugins);
     mkdirs(patchers); mkdirs(interop); mkdirs(cache);
 
-    hlog("BepInEx6-iOS host starting, pid=%d", getpid());
+    hlog("iceinex host starting, pid=%d", getpid());
     self_path(self, sizeof(self));
     find_unity_framework(fw, sizeof(fw));
     hlog("self=%s", self);
@@ -1084,13 +1084,13 @@ static void *boot_thread(void *arg) {
         if (s) {
             *s = '\0';
             char tmp[1024];
-            snprintf(tmp, sizeof(tmp), "%s/BepInEx/core", bundle_core);
+            snprintf(tmp, sizeof(tmp), "%s/iceinex/core", bundle_core);
             memcpy(bundle_core, tmp, strlen(tmp) + 1);
         }
     }
     if (file_exists(bundle_core)) sync_core(bundle_core, core);
     if (!file_exists(invoke)) {
-        hlog("FATAL: %s missing (deploy BepInEx/core with the IPA)", invoke);
+        hlog("FATAL: %s missing (deploy iceinex/core with the IPA)", invoke);
         g_boot_complete = 1;
         return NULL;
     }
@@ -1112,7 +1112,7 @@ static void *boot_thread(void *arg) {
     setup_dllmaps(self, fw);
     mono_config_parse(NULL);
 
-    g_domain = mono_jit_init_version("BepInEx6-iOS", "v4.0.30319");
+    g_domain = mono_jit_init_version("iceinex", "v4.0.30319");
     if (!g_domain) {
         hlog("FATAL: mono_jit_init_version failed");
         g_boot_complete = 1;
@@ -1160,7 +1160,7 @@ static void boot(void) {
     const char *home = NSHomeDirectory();
     if (!home || !*home) home = getenv("HOME");
     if (!home || !*home) home = "/var/mobile";
-    snprintf(invoke, sizeof(invoke), "%s/Documents/BepInEx/core/BepInEx.Unity.IL2CPP.dll", home);
+    snprintf(invoke, sizeof(invoke), "%s/Documents/iceinex/core/BepInEx.Unity.IL2CPP.dll", home);
 
     MonoAssembly *bepin_asm = mono_domain_assembly_open(g_domain, invoke);
     if (!bepin_asm) { hlog("FATAL: cannot open %s", invoke); return; }
@@ -1185,7 +1185,7 @@ static void boot(void) {
 __attribute__((constructor))
 static void on_load(void) {
     /* R193: first line in the dylib, before os_log/boot/signal handlers. */
-    neb_trace("===== BepInEx6-iOS START: ctor entered (dylib loaded, before boot) =====");
+    neb_trace("===== iceinex START: ctor entered (dylib loaded, before boot) =====");
     g_log = os_log_create("dev.bepinex6.ios", "host");
     os_log(g_log, "%{public}s", "ctor entered (dylib loaded, before boot)");
     clear_cs_hard();

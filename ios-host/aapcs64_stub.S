@@ -1,5 +1,5 @@
 /*
- * BepInEx6-iOS — AAPCS64 native -> managed trampoline bridge
+ * iceinex — AAPCS64 native -> managed trampoline bridge
  *
  * On iOS ARM64 the C ABI returns aggregates > 16 bytes through an indirect
  * result buffer whose address is passed in x8 (not as arg0 like x86-64 SysV),
@@ -9,12 +9,12 @@
  * by a native bridge that captures x8 and normalises the return registers.
  *
  * Entry: x17 = aapcs64_stub_config_t* (set by the per-call stub emitted by
- *              BepInEx6IOS_CreateAapcs64Stub)
+ *              iceinex_CreateAapcs64Stub)
  *        x0-x7, v0-v7, x8 = original IL2CPP call arguments / sret
  *
  * The bridge preserves every argument register verbatim and calls
  * managed_entry (a void-returning reverse P/Invoke thunk) which writes its
- * result to the TLS sret pointer published by BepInEx6IOS_StubEnter.
+ * result to the TLS sret pointer published by iceinex_StubEnter.
  *
  * Stack frame (240 bytes, 16-byte aligned):
  *   [sp, #0..63]    x0-x7
@@ -26,8 +26,8 @@
  */
 .text
 .align 2
-.globl _BepInEx6IOS_Aapcs64Bridge
-_BepInEx6IOS_Aapcs64Bridge:
+.globl _iceinex_Aapcs64Bridge
+_iceinex_Aapcs64Bridge:
     sub     sp, sp, #240
     stp     x0, x1, [sp, #0]
     stp     x2, x3, [sp, #16]
@@ -45,7 +45,7 @@ _BepInEx6IOS_Aapcs64Bridge:
     ldr     w1, [x19, #12]
     add     x2, sp, #208
     ldr     x3, [sp, #192]
-    bl      _BepInEx6IOS_StubEnter
+    bl      _iceinex_StubEnter
     ldr     x20, [x19, #0]
 
     /* Restore the exact native argument registers before entering managed code. */

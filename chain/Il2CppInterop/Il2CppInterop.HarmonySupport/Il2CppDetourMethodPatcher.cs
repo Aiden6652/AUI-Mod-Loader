@@ -74,11 +74,11 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void Aapcs64StubEntry();
 
-    [DllImport("BepInEx6IOS", EntryPoint = "BepInEx6IOS_GetSret",
+    [DllImport("iceinex", EntryPoint = "iceinex_GetSret",
         CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr GetAapcs64Sret();
 
-    [DllImport("BepInEx6IOS", EntryPoint = "BepInEx6IOS_CreateAapcs64Stub",
+    [DllImport("iceinex", EntryPoint = "iceinex_CreateAapcs64Stub",
         CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr CreateAapcs64Stub(IntPtr managedEntry, int retClass, int retSize);
 

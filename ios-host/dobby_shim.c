@@ -1,5 +1,5 @@
 /*
- * BepInEx6-iOS — Dobby two-stage API bridge
+ * iceinex — Dobby two-stage API bridge
  *
  * Upstream BepInEx 6 IL2CPP detour (DobbyDetour / DobbyLib) uses:
  *   DobbyPrepare(target, replacement, &original) -> install hook

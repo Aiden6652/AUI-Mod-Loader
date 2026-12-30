@@ -20,8 +20,8 @@ SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 CCBIN="$(xcrun --sdk iphoneos -f clang)"
 
 mkdir -p "$CACHE" "$OUT"
-rm -rf "$OUT/libBepInEx6IOS.dylib" "$OUT/BepInEx" "$OUT/native"
-mkdir -p "$OUT/BepInEx/core" "$OUT/BepInEx/config" "$OUT/native"
+rm -rf "$OUT/libiceinex.dylib" "$OUT/iceinex" "$OUT/native"
+mkdir -p "$OUT/iceinex/core" "$OUT/iceinex/config" "$OUT/native"
 
 echo "SDK: $SDK"
 echo "CC : $CCBIN"
@@ -150,7 +150,7 @@ for a in "${FORCE_LOAD[@]}"; do
     FORCE_ARGS+=("-Wl,-force_load,$a")
 done
 
-echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
+echo "compiling ios-host/host.c -> libiceinex.dylib"
 "$CCBIN" -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$MIN_IOS" \
     -O2 -fPIC -fno-exceptions \
     -I"$MONO_INC" \
@@ -165,49 +165,49 @@ echo "compiling ios-host/host.c -> libBepInEx6IOS.dylib"
     -Wl,-force_load,"$DOBBY_A_CLEAN" \
     -framework Foundation -framework CoreFoundation -framework Security \
     -lSystem -lc++ -lresolv -lz -liconv \
-    -o "$OUT/libBepInEx6IOS.dylib"
+    -o "$OUT/libiceinex.dylib"
 
 # Verify critical exports are present in the final dylib.
 # MonoVM symbols are statically linked and may be private extern (symbol table
 # present via nm -g, not necessarily exported for dlsym); P/Invoke targets must
 # appear in the exported (defined) symbol set (nm -gU on Darwin).
-ALL_SYMS="$(nm -g "$OUT/libBepInEx6IOS.dylib" 2>/dev/null || true)"
+ALL_SYMS="$(nm -g "$OUT/libiceinex.dylib" 2>/dev/null || true)"
 for sym in _mono_jit_init_version _mono_domain_assembly_open _mono_runtime_invoke; do
     case "$ALL_SYMS" in
         *"$sym"*) ;;
-        *) echo "FATAL: MonoVM symbol $sym missing from libBepInEx6IOS.dylib" >&2; exit 1 ;;
+        *) echo "FATAL: MonoVM symbol $sym missing from libiceinex.dylib" >&2; exit 1 ;;
     esac
 done
-EXPORTED="$(nm -gU "$OUT/libBepInEx6IOS.dylib" 2>/dev/null || true)"
+EXPORTED="$(nm -gU "$OUT/libiceinex.dylib" 2>/dev/null || true)"
 for sym in _SystemNative_GetEnv \
            _DobbyHook _DobbyPrepare _DobbyCommit _DobbyDestroy \
-           _BepInEx6IOS_ReadCode _BepInEx6IOS_WriteCode \
-           _BepInEx6IOS_MakeWritable _BepInEx6IOS_MakeExecutable \
-           _BepInEx6IOS_WriteTrampoline _BepInEx6IOS_AllocTrampoline \
-           _BepInEx6IOS_JitWriteRoute _BepInEx6IOS_CreateAapcs64Stub \
-           _BepInEx6IOS_GetSret _BepInEx6IOS_Aapcs64Bridge; do
+           _iceinex_ReadCode _iceinex_WriteCode \
+           _iceinex_MakeWritable _iceinex_MakeExecutable \
+           _iceinex_WriteTrampoline _iceinex_AllocTrampoline \
+           _iceinex_JitWriteRoute _iceinex_CreateAapcs64Stub \
+           _iceinex_GetSret _iceinex_Aapcs64Bridge; do
     case "$EXPORTED" in
         *"$sym"*) ;;
-        *) echo "FATAL: exported symbol $sym missing from libBepInEx6IOS.dylib" >&2; exit 1 ;;
+        *) echo "FATAL: exported symbol $sym missing from libiceinex.dylib" >&2; exit 1 ;;
     esac
 done
 echo "verified: MonoVM + CoreLib shims + Dobby iOS flip + code-page exports present"
 
 # ---------------------------------------------------------------------------
-# 5. Assemble BepInEx/core (BCL + iOS-native BepInEx6 managed chain + deps)
+# 5. Assemble iceinex/core (BCL + iOS-native BepInEx6 managed chain + deps)
 #    Copy BCL first, then BepInEx DLLs so our assemblies win on name collisions.
 # ---------------------------------------------------------------------------
-cp "$IOS_NATIVE/System.Private.CoreLib.dll" "$OUT/BepInEx/core/" 2>/dev/null || \
-    cp "$WORK/osx/runtimes/osx-arm64/native/System.Private.CoreLib.dll" "$OUT/BepInEx/core/"
-cp "$BCL_DIR"/*.dll "$OUT/BepInEx/core/"
-cp "$MANAGED_DIR"/*.dll "$OUT/BepInEx/core/"
+cp "$IOS_NATIVE/System.Private.CoreLib.dll" "$OUT/iceinex/core/" 2>/dev/null || \
+    cp "$WORK/osx/runtimes/osx-arm64/native/System.Private.CoreLib.dll" "$OUT/iceinex/core/"
+cp "$BCL_DIR"/*.dll "$OUT/iceinex/core/"
+cp "$MANAGED_DIR"/*.dll "$OUT/iceinex/core/"
 
-if [ ! -f "$OUT/BepInEx/core/BepInEx.Unity.IL2CPP.dll" ]; then
+if [ ! -f "$OUT/iceinex/core/BepInEx.Unity.IL2CPP.dll" ]; then
     echo "FATAL: BepInEx.Unity.IL2CPP.dll missing from $MANAGED_DIR" >&2
     exit 1
 fi
 
-cat > "$OUT/BepInEx/config/BepInEx.cfg" <<'EOF'
+cat > "$OUT/iceinex/config/iceinex.cfg" <<'EOF'
 [IL2CPP]
 UpdateInteropAssemblies = false
 ScanMethodRefs = false
@@ -220,6 +220,6 @@ EOF
 cp "$IOS_NATIVE"/libSystem.*.dylib "$OUT/native/" 2>/dev/null || true
 
 echo "=== OUTPUT ==="
-ls -lh "$OUT/libBepInEx6IOS.dylib"
-echo "core dlls: $(find "$OUT/BepInEx/core" -name '*.dll' | wc -l)"
+ls -lh "$OUT/libiceinex.dylib"
+echo "core dlls: $(find "$OUT/iceinex/core" -name '*.dll' | wc -l)"
 echo "OK: $OUT"

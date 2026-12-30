@@ -130,7 +130,7 @@ public static class Paths
                            ?? Path.Combine(Path.Combine(Path.Combine(appBundle, "Frameworks"), "UnityFramework.framework"), "Data");
             ManagedPath = Path.Combine(bepinRoot, "core");
             ConfigPath = Path.Combine(BepInExRootPath, "config");
-            BepInExConfigPath = Path.Combine(ConfigPath, "BepInEx.cfg");
+            BepInExConfigPath = Path.Combine(ConfigPath, "iceinex.cfg");
             PluginPath = Path.Combine(BepInExRootPath, "plugins");
             PatcherPluginPath = Path.Combine(BepInExRootPath, "patchers");
             BepInExAssemblyDirectory = Path.Combine(BepInExRootPath, "core");
@@ -167,9 +167,9 @@ public static class Paths
             GameDataPath = null;
 
         ManagedPath = managedPath ?? (GameDataPath != null ? Path.Combine(GameDataPath, "Managed") : null);
-        BepInExRootPath = bepinRootPath ?? Path.Combine(GameRootPath, "BepInEx");
+        BepInExRootPath = bepinRootPath ?? Path.Combine(GameRootPath, "iceinex");
         ConfigPath = Path.Combine(BepInExRootPath, "config");
-        BepInExConfigPath = Path.Combine(ConfigPath, "BepInEx.cfg");
+        BepInExConfigPath = Path.Combine(ConfigPath, "iceinex.cfg");
         PluginPath = Path.Combine(BepInExRootPath, "plugins");
         PatcherPluginPath = Path.Combine(BepInExRootPath, "patchers");
         BepInExAssemblyDirectory = Path.Combine(BepInExRootPath, "core");

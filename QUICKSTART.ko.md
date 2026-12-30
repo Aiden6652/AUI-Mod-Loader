@@ -7,18 +7,18 @@
 
 ## 1. 산출물 받기
 
-`main` 푸시 시 **Build iceInEx** 워크플로가 실행되며 `iceInEx` artifact를 다운로드해 압축 해제합니다:
+`iceinex` 브랜치 푸시 시 **Ice star (iceinex chain)** 워크플로가 실행되며 `iceinex` artifact를 다운로드해 압축 해제합니다:
 
 ```
-libBepInEx6IOS.dylib
-BepInEx/core/*.dll
-BepInEx/config/BepInEx.cfg
+libiceinex.dylib
+iceinex/core/*.dll
+iceinex/config/iceinex.cfg
 native/libSystem.*.dylib
 ```
 
 ## 2. 복호화된 IPA 준비
 
-대상 게임의 **복호화(암호 해제) IPA**가 필요합니다. `libBepInEx6IOS.dylib`를 `*.app/`에 주입하고 `BepInEx/core/`를 `*.app/BepInEx/core/`에 복사합니다(읽기 전용 bundle, 첫 실행 시 `Documents/BepInEx/core`로 동기화).
+대상 게임의 **복호화(암호 해제) IPA**가 필요합니다. `libiceinex.dylib`를 `*.app/`에 주입하고 `iceinex/core/`를 `*.app/iceinex/core/`에 복사합니다(읽기 전용 bundle, 첫 실행 시 `Documents/iceinex/core`로 동기화).
 
 ## 3. 재서명
 
@@ -35,8 +35,8 @@ SideStore / Sideloadly / LiveContainer로 사이드로드 설치합니다.
 
 ## 5. 플러그인과 로그
 
-- 플러그인: `$HOME/Documents/BepInEx/plugins/`, 설정: `$HOME/Documents/BepInEx/config/`
-- 호스트 로그: `$HOME/Documents/BepInEx/iceInEx-host.log`(`.prev` 로테이션으로 이전 크래시 현장 보존)
+- 플러그인: `$HOME/Documents/iceinex/plugins/`, 설정: `$HOME/Documents/iceinex/config/`
+- 호스트 로그: `$HOME/Documents/iceinex/iceinex-host.log`(`.prev` 로테이션으로 이전 크래시 현장 보존)
 - 예외 로그는 `Documents/BepInEx`에 기록
 
 핵심 로그 마커:
@@ -46,7 +46,7 @@ SideStore / Sideloadly / LiveContainer로 사이드로드 설치합니다.
 | `chained crash handlers installed` | R261 W^X 명령어 인출 fault + R265 잘못된 분기 리디렉트 활성 |
 | `[R261] 取指fault #N` | W^X 페이지에 X가 없어 R-X로 전환해 자가 복구 |
 | `[R265] 坏跳转重定向 kind=...` | PC를 실제 AOT 목표로 보정, `(n=%d/256)`은 현재 횟수 |
-| `[BepInEx6IOS] ReadCode FAILED` | execute-only 페이지 `vm_read` 실패, 페이지 보호 확인 필요 |
+| `[iceinex] ReadCode FAILED` | execute-only 페이지 `vm_read` 실패, 페이지 보호 확인 필요 |
 
 ## 자주 겪는 함정
 

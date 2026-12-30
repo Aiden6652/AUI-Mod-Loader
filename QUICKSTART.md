@@ -7,18 +7,18 @@
 
 ## 1. 拿产物
 
-推送 `main` 触发 **Build iceInEx** 工作流，下载 `iceInEx` artifact，解压得到：
+推送 `iceinex` 分支触发 **Ice star (iceinex chain)** 工作流，下载 `iceinex` artifact，解压得到：
 
 ```
-libBepInEx6IOS.dylib
-BepInEx/core/*.dll
-BepInEx/config/BepInEx.cfg
+libiceinex.dylib
+iceinex/core/*.dll
+iceinex/config/iceinex.cfg
 native/libSystem.*.dylib
 ```
 
 ## 2. 准备脱壳 IPA
 
-需要目标游戏的**脱壳（已解密）IPA**。把 `libBepInEx6IOS.dylib` 注入 `*.app/`，并把 `BepInEx/core/` 拷到 `*.app/BepInEx/core/`（只读 bundle，宿主首次启动同步到 `Documents/BepInEx/core`）。
+需要目标游戏的**脱壳（已解密）IPA**。把 `libiceinex.dylib` 注入 `*.app/`，并把 `iceinex/core/` 拷到 `*.app/iceinex/core/`（只读 bundle，宿主首次启动同步到 `Documents/iceinex/core`）。
 
 ## 3. 重签
 
@@ -35,8 +35,8 @@ native/libSystem.*.dylib
 
 ## 5. 放插件与看日志
 
-- 插件放 `$HOME/Documents/BepInEx/plugins/`，配置在 `$HOME/Documents/BepInEx/config/`
-- 宿主日志：`$HOME/Documents/BepInEx/iceInEx-host.log`（`.prev` 轮转保留上一次崩溃现场）
+- 插件放 `$HOME/Documents/iceinex/plugins/`，配置在 `$HOME/Documents/iceinex/config/`
+- 宿主日志：`$HOME/Documents/iceinex/iceinex-host.log`（`.prev` 轮转保留上一次崩溃现场）
 - 异常日志落 `Documents/BepInEx`
 
 日志关键标记：
@@ -46,7 +46,7 @@ native/libSystem.*.dylib
 | `chained crash handlers installed` | R261 W^X 取指 fault + R265 坏跳转重定向已启用 |
 | `[R261] 取指fault #N` | W^X 页无 X，已翻回 R-X 自愈 |
 | `[R265] 坏跳转重定向 kind=...` | PC 已修正到真实 AOT 目标，`(n=%d/256)` 为当前计数 |
-| `[BepInEx6IOS] ReadCode FAILED` | `vm_read` 读 execute-only 页失败，需查页保护 |
+| `[iceinex] ReadCode FAILED` | `vm_read` 读 execute-only 页失败，需查页保护 |
 
 ## 常见坑
 

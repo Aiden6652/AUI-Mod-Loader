@@ -45,7 +45,7 @@ static bool nebula_vm_read_page(void *src, void *dst, vm_size_t len) {
 }
 #endif
 
-/* [BepInEx6-iOS] 无 brk 构建：保留 AUI R112 vm_read 读源 + R146/R147/R151/R158/R200/R213/R216 自写翻转。 */
+/* [iceinex] 无 brk 构建：保留 AUI R112 vm_read 读源 + R146/R147/R151/R158/R200/R213/R216 自写翻转。 */
 
 
 

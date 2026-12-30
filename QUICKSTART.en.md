@@ -7,18 +7,18 @@
 
 ## 1. Get the artifact
 
-Pushing `main` triggers the **Build iceInEx** workflow; download the `iceInEx` artifact and unzip:
+Pushing the `iceinex` branch triggers the **Ice star (iceinex chain)** workflow; download the `iceinex` artifact and unzip:
 
 ```
-libBepInEx6IOS.dylib
-BepInEx/core/*.dll
-BepInEx/config/BepInEx.cfg
+libiceinex.dylib
+iceinex/core/*.dll
+iceinex/config/iceinex.cfg
 native/libSystem.*.dylib
 ```
 
 ## 2. Prepare a decrypted IPA
 
-You need a **decrypted (unencrypted) IPA** of the target game. Inject `libBepInEx6IOS.dylib` into `*.app/` and copy `BepInEx/core/` into `*.app/BepInEx/core/` (read-only bundle; the host syncs to `Documents/BepInEx/core` on first launch).
+You need a **decrypted (unencrypted) IPA** of the target game. Inject `libiceinex.dylib` into `*.app/` and copy `iceinex/core/` into `*.app/iceinex/core/` (read-only bundle; the host syncs to `Documents/iceinex/core` on first launch).
 
 ## 3. Re-sign
 
@@ -35,8 +35,8 @@ Attach a debugger (StikDebug / debugserver) so the system sets `CS_DEBUGGED`, th
 
 ## 5. Plugins and logs
 
-- Plugins: `$HOME/Documents/BepInEx/plugins/`, configs: `$HOME/Documents/BepInEx/config/`
-- Host log: `$HOME/Documents/BepInEx/iceInEx-host.log` (`.prev` rotation keeps the previous crash scene)
+- Plugins: `$HOME/Documents/iceinex/plugins/`, configs: `$HOME/Documents/iceinex/config/`
+- Host log: `$HOME/Documents/iceinex/iceinex-host.log` (`.prev` rotation keeps the previous crash scene)
 - Exception logs go to `Documents/BepInEx`
 
 Key log markers:
@@ -46,7 +46,7 @@ Key log markers:
 | `chained crash handlers installed` | R261 W^X fetch-fault + R265 bad-branch redirect active |
 | `[R261] 取指fault #N` | W^X page lacks X, flipped back to R-X and self-healed |
 | `[R265] 坏跳转重定向 kind=...` | PC corrected to the real AOT target; `(n=%d/256)` is the current count |
-| `[BepInEx6IOS] ReadCode FAILED` | `vm_read` failed on an execute-only page; check page protection |
+| `[iceinex] ReadCode FAILED` | `vm_read` failed on an execute-only page; check page protection |
 
 ## Common pitfalls
 

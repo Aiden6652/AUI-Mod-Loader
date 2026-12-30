@@ -29,7 +29,7 @@ Scope: **the entire load chain**, not a single BepInEx. All managed components a
 - All `PackageReference` (HarmonyX / MonoMod) switched to in-tree `ProjectReference`.
 
 ### 2. MonoMod / HarmonyX (`chain/MonoMod`, `chain/HarmonyX`)
-- `MonoMod.Common/RuntimeDetour/Platforms/Native/DetourNativeIOSPlatform.cs` (new): implements `IDetourNativePlatform`; AArch64 trampoline writes go through host `BepInEx6IOS_*` native page flipping (`vm_read` + signed page to anonymous page + strict W^X), `FlushICache` via `sys_icache_invalidate`, `MemAlloc` via `MAP_JIT`, bypassing the `mprotect`/libc/Mono backends that fail on iOS and ARM shellcode cache flushing.
+- `MonoMod.Common/RuntimeDetour/Platforms/Native/DetourNativeIOSPlatform.cs` (new): implements `IDetourNativePlatform`; AArch64 trampoline writes go through host `iceinex_*` native page flipping (`vm_read` + signed page to anonymous page + strict W^X), `FlushICache` via `sys_icache_invalidate`, `MemAlloc` via `MAP_JIT`, bypassing the `mprotect`/libc/Mono backends that fail on iOS and ARM shellcode cache flushing.
 - `MonoMod.Common/RuntimeDetour/DetourHelper.cs`: `DetourHelper.Native` selects `DetourNativeIOSPlatform` on iOS.
 - HarmonyX `NativeDetourMethodPatcher` automatically follows the iOS backend via `NativeDetour`; no compatibility-layer patch in HarmonyX source.
 - HarmonyX `MonoMod.RuntimeDetour` package reference switched to in-tree `ProjectReference`.
@@ -50,8 +50,8 @@ Scope: **the entire load chain**, not a single BepInEx. All managed components a
 
 ### 5. Native host (`ios-host`)
 - `host.c`: generic iOS MonoVM host with game-specific logic stripped (embedded blobs, game timing gates, two-phase Start, cctor DEFER, forced plugin injection), keeping the full generic iOS MonoVM runtime (see section 8).
-- `code_page.c` (new): shared code-page primitives for MonoMod / Il2CppInterop / Dobby (`BepInEx6IOS_ReadCode/WriteCode/MakeWritable/MakeExecutable/WriteTrampoline/AllocTrampoline/FlushICache`), same strategy as the Dobby patches.
-- `build-ios.sh`: packages all chain DLLs into `BepInEx/core`, compiles host and code_page, cross-compiles arm64 iPhoneOS dylib, verifies key exported symbols.
+- `code_page.c` (new): shared code-page primitives for MonoMod / Il2CppInterop / Dobby (`iceinex_ReadCode/WriteCode/MakeWritable/MakeExecutable/WriteTrampoline/AllocTrampoline/FlushICache`), same strategy as the Dobby patches.
+- `build-ios.sh`: packages all chain DLLs into `iceinex/core`, compiles host and code_page, cross-compiles arm64 iPhoneOS dylib, verifies key exported symbols.
 
 ### 6. Self-built MonoVM (`ios-host/mono/build_mono_ios.sh`)
 - Official `Microsoft.NETCore.App.Runtime.Mono.ios-arm64` `libmonosgen-2.0.a` **cannot start on iOS**: `mono_arch_init` calls `mini_get_breakpoint_trampoline()` while `MONO_ARCH_HAVE_SDB_TRAMPOLINES` is undefined, hitting `g_assert_not_reached()`; it also lacks iOS W^X write-window flipping and dllmap support.
@@ -65,7 +65,7 @@ Scope: **the entire load chain**, not a single BepInEx. All managed components a
 ### 7. AAPCS64 native→managed bridge (`ios-host/aapcs64_stub.S`, `Il2CppDetourMethodPatcher`)
 - AAPCS64 passes >16-byte return buffers in hidden register `x8` (not `arg0` as in x64 SysV), and HFAs return via `v0-v3`; managed IL signatures cannot express `x8`.
 - `aapcs64_stub.S`: generic assembly bridge saves/restores x0-x7, q0-q7, x8, x30, x19/x20, captures x8 into TLS and publishes it to the managed trampoline, normalizing x8 / x0-x1 / v0-v3 returns by `ret_class`.
-- `code_page.c`: `BepInEx6IOS_CreateAapcs64Stub` generates a per-instance stub on a MAP_JIT page (movz/movk x17=config, x16=bridge, br x16).
+- `code_page.c`: `iceinex_CreateAapcs64Stub` generates a per-instance stub on a MAP_JIT page (movz/movk x17=config, x16=bridge, br x16).
 - `Il2CppDetourMethodPatcher`: iOS ARM64 branch recursively detects HFA via `il2cpp_class_get_fields`, generates a void-return trampoline and writes TLS sret with `cpblk`, covering large/small structs, HFA, and primitive return classes; skips write-back on exception via a `succeeded` flag.
 
 ### 8. Host runtime and crash forensics (`ios-host/host.c`)
@@ -77,7 +77,7 @@ Scope: **the entire load chain**, not a single BepInEx. All managed components a
 - **Chained SIGSEGV/SIGBUS/SIGABRT/SIGILL handlers**: recursion sentinel against double-fault, same-page throttling, fault page prot/max/share and PC/LR page evidence; instruction-fetch faults on private anonymous JIT pages wait for Mono's active write window to close, then flip in place to R-X + flush icache, otherwise forward to mono's original handler.
 - **R261/R265 full self-heal chain** (on-device verified, adapted to this repo's naming/paths):
   - R261 W^X fetch fault: spin 8192 (~819ms) waiting for Mono's active write window; never flip while the window is open; only when closed and the page lacks X does `vm_protect` switch to R-X + `sys_icache_invalidate`, cap 4096 per page.
-  - R262/R264/R265 bad-branch redirect: when `x16/x17 == PC` and ("PC and `pc-4` all zero" or "PC page `max` permanently non-executable"), verifies LR page is R-X and belongs to UnityFramework/BepInEx6IOS, then **unconditionally CPU-reads `*(volatile uint32_t*)(lr-4)`** (`vm_read_overwrite` on shared `__TEXT` returns success but fills zeros in chained handlers), decodes `bl imm26` / `blr Xn`, and corrects PC to the real executable target with `LR` untouched so the AOT function executes and returns normally. Current cap 256 to prevent loops; next step syncs to 4096. Valid W^X windows (max includes X and PC is a valid JIT instruction) are never hijacked.
+  - R262/R264/R265 bad-branch redirect: when `x16/x17 == PC` and ("PC and `pc-4` all zero" or "PC page `max` permanently non-executable"), verifies LR page is R-X and belongs to UnityFramework/iceinex, then **unconditionally CPU-reads `*(volatile uint32_t*)(lr-4)`** (`vm_read_overwrite` on shared `__TEXT` returns success but fills zeros in chained handlers), decodes `bl imm26` / `blr Xn`, and corrects PC to the real executable target with `LR` untouched so the AOT function executes and returns normally. Current cap 256 to prevent loops; next step syncs to 4096. Valid W^X windows (max includes X and PC is a valid JIT instruction) are never hijacked.
 - **JIT smoke** E/F/G/A/B/C/D six routes (`vm_region_64` real protection checks to detect fake `mprotect` success); debug JIT wait 60s (overridable by `BEPINEX6_JIT_WAIT_MS`); 8MB boot thread stack + main-thread `CFRunLoopRunInMode` pump, matching PC Doorstop synchronous blocking semantics while avoiding watchdogs.
 - Unity version differences: `IOSNative.FindGlobalMetadata()` multi-layout search for `global-metadata.dat` instead of a hardcoded path.
 

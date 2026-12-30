@@ -90,10 +90,10 @@ jobs:
           path: ~/mono-installs
 
       - name: Build native host dylib and BepInEx core bundle
-        run: bash ios-host/build-ios.sh "${{ runner.temp }}/managed" "${{ runner.temp }}/iceInEx"
+        run: bash ios-host/build-ios.sh "${{ runner.temp }}/managed" "${{ runner.temp }}/iceinex"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: iceInEx
-          path: ${{ runner.temp }}/iceInEx/
+          name: iceinex
+          path: ${{ runner.temp }}/iceinex/
           retention-days: 14

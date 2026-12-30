@@ -1,5 +1,5 @@
 #!/bin/bash
-# [BepInEx6-iOS] 从源码重编 Dobby 的 InstructionRelocationARM64.o + InterceptRouting.o + code-patch-tool-darwin.o，替换进 libdobby.a。
+# [iceinex] 从源码重编 Dobby 的 InstructionRelocationARM64.o + InterceptRouting.o + code-patch-tool-darwin.o，替换进 libdobby.a。
 # 补丁来自 AUI 仓库真机验证版，已剥离全部 brk 路径（iOS 26 以下调试 JIT 无需 brk）。
 # 根治 iOS execute-only 代码页 hook：
 #   - InstructionRelocationARM64.cc: relo 读源 CPU ldr -> vm_read（能读 execute-only）

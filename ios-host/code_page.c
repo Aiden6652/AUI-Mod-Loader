@@ -34,7 +34,7 @@
 #endif
 
 __attribute__((visibility("default")))
-void BepInEx6IOS_FlushICache(void *addr, int size);
+void iceinex_FlushICache(void *addr, int size);
 
 /* iOS SDK omits mach_vm.h in some toolchains; declare the entry points we need. */
 extern kern_return_t mach_vm_region_recurse(vm_map_t target_task,
@@ -105,7 +105,7 @@ static void code_freeze_end(code_freeze_t *f) {
 
 /* vm_read_overwrite works on APRR execute-only pages; CPU loads do not. */
 __attribute__((visibility("default")))
-int BepInEx6IOS_ReadCode(void *src, uint8_t *dst, int size) {
+int iceinex_ReadCode(void *src, uint8_t *dst, int size) {
     if (size <= 0) return 0;
     vm_size_t out = 0;
     kern_return_t kr = vm_read_overwrite(mach_task_self(),
@@ -114,7 +114,7 @@ int BepInEx6IOS_ReadCode(void *src, uint8_t *dst, int size) {
                                         (vm_address_t)(uintptr_t)dst,
                                         &out);
     if (kr != KERN_SUCCESS || out != (vm_size_t)size) {
-        fprintf(stderr, "[iceInEx] ReadCode FAILED %p size=%d kr=%d out=%lu\n",
+        fprintf(stderr, "[iceinex] ReadCode FAILED %p size=%d kr=%d out=%lu\n",
                 src, size, (int)kr, (unsigned long)out);
         return -1;
     }
@@ -205,7 +205,7 @@ static int make_page_executable(void *page) {
 }
 
 __attribute__((visibility("default")))
-int BepInEx6IOS_MakeWritable(void *addr, int size) {
+int iceinex_MakeWritable(void *addr, int size) {
     int ps = code_page_size();
     uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(ps - 1);
     uintptr_t end = ((uintptr_t)addr + (uintptr_t)size + ps - 1) & ~(uintptr_t)(ps - 1);
@@ -215,40 +215,40 @@ int BepInEx6IOS_MakeWritable(void *addr, int size) {
 }
 
 __attribute__((visibility("default")))
-int BepInEx6IOS_MakeExecutable(void *addr, int size) {
+int iceinex_MakeExecutable(void *addr, int size) {
     int ps = code_page_size();
     uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(ps - 1);
     uintptr_t end = ((uintptr_t)addr + (uintptr_t)size + ps - 1) & ~(uintptr_t)(ps - 1);
     for (uintptr_t p = start; p < end; p += (uintptr_t)ps)
         if (make_page_executable((void *)p) != 0) return -1;
-    BepInEx6IOS_FlushICache(addr, size);
+    iceinex_FlushICache(addr, size);
     return 0;
 }
 
 __attribute__((visibility("default")))
-void BepInEx6IOS_FlushICache(void *addr, int size) {
+void iceinex_FlushICache(void *addr, int size) {
     sys_icache_invalidate(addr, (size_t)size);
 }
 
 __attribute__((visibility("default")))
-int BepInEx6IOS_WriteCode(void *addr, const uint8_t *src, int size) {
+int iceinex_WriteCode(void *addr, const uint8_t *src, int size) {
     if (size <= 0) return 0;
-    if (BepInEx6IOS_MakeWritable(addr, size) != 0) return -1;
+    if (iceinex_MakeWritable(addr, size) != 0) return -1;
     memcpy(addr, src, (size_t)size);
-    return BepInEx6IOS_MakeExecutable(addr, size);
+    return iceinex_MakeExecutable(addr, size);
 }
 
 /* MAP_JIT trampoline allocation. Route is chosen by the JIT smoke probe in host.c. */
-extern int BepInEx6IOS_JitWriteRoute(void);
+extern int iceinex_JitWriteRoute(void);
 #define BEPINEX6_JIT_ROUTE_E 1 /* MAP_JIT(RW) -> write -> mprotect(R-X) */
 #define BEPINEX6_JIT_ROUTE_A 2 /* MAP_JIT(R-X) -> mach_vm_write */
 
 __attribute__((visibility("default")))
-void *BepInEx6IOS_AllocTrampoline(int size) {
+void *iceinex_AllocTrampoline(int size) {
     int ps = code_page_size();
     size_t len = ((size_t)size + ps - 1) & ~(size_t)(ps - 1);
     if (len < (size_t)ps) len = (size_t)ps;
-    int route = BepInEx6IOS_JitWriteRoute();
+    int route = iceinex_JitWriteRoute();
     int prot = (route == BEPINEX6_JIT_ROUTE_E) ? (PROT_READ | PROT_WRITE)
                                                : (PROT_READ | PROT_EXEC);
     void *p = mmap(NULL, len, prot, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
@@ -258,7 +258,7 @@ void *BepInEx6IOS_AllocTrampoline(int size) {
 }
 
 __attribute__((visibility("default")))
-void BepInEx6IOS_FreeTrampoline(void *ptr, int size) {
+void iceinex_FreeTrampoline(void *ptr, int size) {
     if (!ptr) return;
     int ps = code_page_size();
     size_t len = ((size_t)size + ps - 1) & ~(size_t)(ps - 1);
@@ -267,12 +267,12 @@ void BepInEx6IOS_FreeTrampoline(void *ptr, int size) {
 
 /* Write to a trampoline allocated by AllocTrampoline (or to a code page). */
 __attribute__((visibility("default")))
-int BepInEx6IOS_WriteTrampoline(void *addr, const uint8_t *src, int size) {
+int iceinex_WriteTrampoline(void *addr, const uint8_t *src, int size) {
     if (size <= 0) return 0;
     vm_prot_t cur = 0, maxprot = 0;
     if (page_info(addr, &cur, &maxprot) == 0 && (cur & VM_PROT_WRITE))
         return (memcpy(addr, src, (size_t)size), 0);
-    if (BepInEx6IOS_JitWriteRoute() == BEPINEX6_JIT_ROUTE_A) {
+    if (iceinex_JitWriteRoute() == BEPINEX6_JIT_ROUTE_A) {
         kern_return_t kr = vm_write(mach_task_self(), (vm_address_t)(uintptr_t)addr,
                                     (vm_offset_t)(uintptr_t)src, (mach_msg_type_number_t)size);
         if (kr == KERN_SUCCESS) {
@@ -280,13 +280,13 @@ int BepInEx6IOS_WriteTrampoline(void *addr, const uint8_t *src, int size) {
             return 0;
         }
     }
-    return BepInEx6IOS_WriteCode(addr, src, size);
+    return iceinex_WriteCode(addr, src, size);
 }
 
 /* Finalize a trampoline for execution (W^X: R-X only). */
 __attribute__((visibility("default")))
-int BepInEx6IOS_SealTrampoline(void *addr, int size) {
-    return BepInEx6IOS_MakeExecutable(addr, size);
+int iceinex_SealTrampoline(void *addr, int size) {
+    return iceinex_MakeExecutable(addr, size);
 }
 
 /* ---------------------------------------------------------------------------
@@ -317,7 +317,7 @@ static __thread void *t_aapcs64_sret = NULL;
 
 /* Called by aapcs64_stub.S with: w0=ret_class, w1=ret_size, x2=scratch, x3=caller x8. */
 __attribute__((visibility("default")))
-void BepInEx6IOS_StubEnter(int ret_class, int ret_size, void *scratch, void *caller_x8) {
+void iceinex_StubEnter(int ret_class, int ret_size, void *scratch, void *caller_x8) {
     (void)ret_size;
     if (ret_class == RET_SRET) {
         t_aapcs64_sret = caller_x8;
@@ -330,11 +330,11 @@ void BepInEx6IOS_StubEnter(int ret_class, int ret_size, void *scratch, void *cal
 }
 
 __attribute__((visibility("default")))
-void *BepInEx6IOS_GetSret(void) {
+void *iceinex_GetSret(void) {
     return t_aapcs64_sret;
 }
 
-extern void BepInEx6IOS_Aapcs64Bridge(void);
+extern void iceinex_Aapcs64Bridge(void);
 
 static void emit_mov64(uint32_t *code, unsigned reg, uintptr_t value) {
     for (unsigned i = 0; i < 4; i++) {
@@ -345,8 +345,8 @@ static void emit_mov64(uint32_t *code, unsigned reg, uintptr_t value) {
 }
 
 __attribute__((visibility("default")))
-void *BepInEx6IOS_CreateAapcs64Stub(void *managed_entry, int ret_class, int ret_size) {
-    void *stub = BepInEx6IOS_AllocTrampoline(64);
+void *iceinex_CreateAapcs64Stub(void *managed_entry, int ret_class, int ret_size) {
+    void *stub = iceinex_AllocTrampoline(64);
     void *cfgmem = mmap(NULL, (size_t)code_page_size(), PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANON, -1, 0);
     if (!stub || cfgmem == MAP_FAILED) return NULL;
@@ -357,14 +357,14 @@ void *BepInEx6IOS_CreateAapcs64Stub(void *managed_entry, int ret_class, int ret_
 
     uint32_t code[9];
     emit_mov64(code + 0, 17, (uintptr_t)cfg);
-    emit_mov64(code + 4, 16, (uintptr_t)&BepInEx6IOS_Aapcs64Bridge);
+    emit_mov64(code + 4, 16, (uintptr_t)&iceinex_Aapcs64Bridge);
     code[8] = 0xD61F0000u | (16u << 5); /* BR X16 */
 
-    if (BepInEx6IOS_WriteTrampoline(stub, (const uint8_t *)code, sizeof(code)) != 0) {
+    if (iceinex_WriteTrampoline(stub, (const uint8_t *)code, sizeof(code)) != 0) {
         munmap(cfgmem, (size_t)code_page_size());
-        BepInEx6IOS_FreeTrampoline(stub, sizeof(code));
+        iceinex_FreeTrampoline(stub, sizeof(code));
         return NULL;
     }
-    BepInEx6IOS_SealTrampoline(stub, sizeof(code));
+    iceinex_SealTrampoline(stub, sizeof(code));
     return stub;
 }
