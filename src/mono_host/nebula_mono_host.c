@@ -2909,22 +2909,29 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 uintptr_t target260 = 0;
                 int rn260 = -1;
                 Dl_info dt260;
-                int got260 = vm_read_overwrite(mach_task_self(), (vm_address_t)(lr260 - 4), 4,
-                        (vm_address_t)&bl260, &rb260) == KERN_SUCCESS && rb260 == 4;
-                if (!got260 && lr_exec260 && (blr260.protection & VM_PROT_READ)) {
-                    /* [R263] R262 真机 lr-4=0x00000000 五连: UnityFramework __TEXT
-                       (share=1/prot=5) 的 vm_read_overwrite 在链式 fault handler 中
-                       读失败, 但 CPU 可直接读 R-X 页。UnityFramework.bin 反汇编证实
-                       这 5 处 LR-4 全是 bl 0x94011ea4/9e/98/92 -> 同一 AOT 元数据
-                       构造函数(内含 ldrh [x0,#0x120]), 与 R260 定案完全一致。 */
-                    bl260 = *(volatile uint32_t *)(lr260 - 4);
-                    got260 = 1;
+                /* [R264] R263 真机仍 5 连 lr-4=0x00000000: vm_read_overwrite 在链式
+                   SIGSEGV handler 里读 UnityFramework __TEXT(share=1/prot=5) 返回
+                   KERN_SUCCESS 却填 0, 使 R263 的 !got260 CPU 直读分支从未执行。
+                   LR 页已由 lr_exec260 验过 R-X, CPU 可直接读同一页正在取的指令字节。
+                   UnityFramework.bin 校准 slide 反汇编铁证: 5 处 LR-4 依次是
+                   bl 0x94011ea4/9e/98/92/8c, 全部指向同一 AOT 元数据构造函数
+                   (stp x20,x19 / mov x19,x0 / bl ... / ldrh [x0,#0x120])。
+                   故无条件 CPU 直读覆盖, 并保留 vm_read 结果做取证。 */
+                uint32_t bl_vm260 = 0;
+                kern_return_t kr260 = vm_read_overwrite(mach_task_self(),
+                        (vm_address_t)(lr260 - 4), 4, (vm_address_t)&bl_vm260, &rb260);
+                bl260 = *(volatile uint32_t *)(lr260 - 4);
+                if (g_logfp) {
+                    fprintf(g_logfp,
+                        "[R264] LR-4直读 cpu=0x%08x vm_kr=0x%x vm=0x%08x lr=0x%lx\n",
+                        bl260, (unsigned int)kr260, bl_vm260, (unsigned long)lr260);
+                    fflush(g_logfp);
                 }
-                if (got260 && (bl260 & 0xfc000000u) == 0x94000000u) {
+                if ((bl260 & 0xfc000000u) == 0x94000000u) {
                     int64_t off260 = (int64_t)(bl260 & 0x03ffffffu) << 2;
                     if (bl260 & 0x02000000u) off260 -= (int64_t)0x10000000LL;
                     target260 = (lr260 - 4) + (uintptr_t)off260;
-                } else if (got260 && (bl260 & 0xfc1fffffu) == 0xd63f0000u) {
+                } else if ((bl260 & 0xfc1fffffu) == 0xd63f0000u) {
                     rn260 = (int)((bl260 >> 5) & 0x1f);
                     target260 = (uintptr_t)uc260->uc_mcontext->__ss.__x[rn260];
                 }
@@ -5664,6 +5671,17 @@ static void *boot_thread_impl(void *arg) {
              " vm_read_overwrite 读 __TEXT(share=1/prot=5) 失败返回 0, 才退回 LR。\n"
              " 修法: LR-4 读失败且 LR 页 R-X 时用 CPU 直读 *(volatile uint32_t*)(lr-4),"
              " 目标校验兼容 shared=1 的 __TEXT 段, 命中则重定向 PC 到真实 bl 目标。"
+" 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R264] ===== R263 真机 5 连 lr-4=0 -> 无条件 CPU 直读 LR-4 解 BL =====\n"
+             " R263 真机 BUILD=12030eeeb5d2(iPad16,3/iOS18.6): 16 次 [R261] 取指fault 全自愈,"
+             " 5 次栈页全0坏跳转仍打 [R262] lr-4=0x00000000 退回 LR, 第 6 次落未映射页崩。\n"
+             " 根因: vm_read_overwrite 读 UnityFramework __TEXT(share=1/prot=5) 返回 KERN_SUCCESS"
+             " 却填 0, got260=1 使 R263 的 !got260 CPU 直读分支从未执行。\n"
+             " UnityFramework.bin 校准 slide=0xf8e25000 反汇编铁证: 5 处 LR-4 为"
+             " bl 0x94011ea4/9e/98/92/8c, 全部指向同一 AOT 元数据构造函数(0x1a8e4b8),"
+             " 第 6 处已是函数尾声 ldp/ret, 故 5 次重定向后可正常返回。\n"
+             " 修法: LR 页验过 R-X 后无条件 CPU 直读 *(volatile uint32_t*)(lr-4),"
+             " 不再信任 vm_read_overwrite 的返回值, 并打 [R264] LR-4直读 取证。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
