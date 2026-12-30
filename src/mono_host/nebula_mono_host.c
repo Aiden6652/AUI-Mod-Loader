@@ -2892,13 +2892,34 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                却被 R260「vm_read 失败也算坏跳转」抢走并跳回 LR, 跳过合法函数后日志断。
                坏跳转真实现场恒为「PC 处与 pc-4 均可读且全0」; vm_read 失败是页换出/释放
                竞态, 必须交给 R261 取指 fault 自愈, 绝不跳 LR。 */
-            int pc_bad260 =
+            int pc_zero260 =
                 vm_read_overwrite(mach_task_self(), (vm_address_t)pc260, 4,
                     (vm_address_t)&pcins260, &rp260) == KERN_SUCCESS &&
                 rp260 == 4 && pcins260 == 0 && pc260 >= 4 &&
                 vm_read_overwrite(mach_task_self(), (vm_address_t)(pc260 - 4), 4,
                     (vm_address_t)&pcins260_m4, &rp260_m4) == KERN_SUCCESS &&
                 rp260_m4 == 4 && pcins260_m4 == 0;
+            /* [R265] R264 真机最后一条坏跳转落点换了容貌：pc=0x20c58f8b0
+               落在 0x20c58c000(prot=0x3 max=0x3 share=0, 28MB 匿名 RW 数据/线程页),
+               PC_CTX 含 ffffffff / 7707a7f3 / "ZTUM" 垃圾而非全0, sig=10。
+               R261 只接 max 含 X 的 W^X 窗口(max=0x7), R262 只接「PC与pc-4全0」,
+               故这条漏网转交 mono 崩。真正区分「坏跳转」与「合法 W^X 窗口」的不是
+               PC 处字节, 而是 PC 页【永久不可执行(max 无 X)】：W^X 窗口 max=0x7
+               含 X 且 PC 是合法 JIT 指令, 翻 R-X 即可自愈; 坏跳转落到 max=0x3
+               的数据页永远翻不出 X, 只能从 LR-4 解 BL 重定向。 */
+            vm_address_t apc265 = (vm_address_t)pc260;
+            vm_size_t spc265 = 0;
+            vm_region_basic_info_data_64_t bpc265; memset(&bpc265, 0, sizeof(bpc265));
+            mach_msg_type_number_t cpc265 = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t opc265 = MACH_PORT_NULL;
+            int pc_noexec265 =
+                pc260 >= 4 &&
+                vm_region_64(mach_task_self(), &apc265, &spc265,
+                    VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bpc265,
+                    &cpc265, &opc265) == KERN_SUCCESS &&
+                pc260 >= apc265 && pc260 < apc265 + spc265 &&
+                !(bpc265.max_protection & VM_PROT_EXECUTE);
+            int pc_bad260 = pc_zero260 || pc_noexec265;
             if (lr_exec260 && pc_bad260 &&
                 dladdr((void *)lr260, &di260) && di260.dli_fname &&
                 (strstr(di260.dli_fname, "UnityFramework") ||
@@ -2954,12 +2975,13 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         r253_rescues++;
                         if (g_logfp) {
                             fprintf(g_logfp,
-                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s (n=%d/256)\n",
+                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s max=0x%x sig=%d (n=%d/256)\n",
                                 rn260 >= 0 ? "blr-target" : "bl-target",
                                 (unsigned long)pc260, (unsigned long)target260,
                                 (unsigned long)lr260,
                                 di260.dli_sname ? di260.dli_sname : "?",
-                                dt260.dli_sname ? dt260.dli_sname : "?", r253_rescues);
+                                dt260.dli_sname ? dt260.dli_sname : "?",
+                                (unsigned int)bpc265.max_protection, sig, r253_rescues);
                             fflush(g_logfp);
                         }
                         return;
@@ -5682,7 +5704,16 @@ static void *boot_thread_impl(void *arg) {
              " 第 6 处已是函数尾声 ldp/ret, 故 5 次重定向后可正常返回。\n"
              " 修法: LR 页验过 R-X 后无条件 CPU 直读 *(volatile uint32_t*)(lr-4),"
              " 不再信任 vm_read_overwrite 的返回值, 并打 [R264] LR-4直读 取证。"
-             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+" 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R265] ===== R264 真机 LR-4 解通 -> 坏跳转判据扩到「PC 页永久无 X」 =====\n"
+             " R264 真机 BUILD=49efe4588a10(iPad16,3/iOS18.6): PatchAll seq=339 ok=330,"
+             " Chainloader startup complete, [R264] LR-4直读 cpu/vm 均=0x94011ea4,"
+             " [R260] 坏跳转重定向 2 次到真实 AOT 目标 0x114e8e4b8; 但最后一条落点变为"
+             " pc=0x20c58f8b0 @0x20c58c000(prot=0x3 max=0x3 share=0, 28MB RW 数据页),"
+             " PC_CTX 含 ffffffff/ZTUM 垃圾非全0, R262 的「全0」判据漏网 -> mono SIGBUS 崩。\n"
+             " 修法: 坏跳转判据 = 「PC与pc-4全0」OR「PC 页 max 无 X」(且仍要求 x17==PC +"
+             " LR 在 UnityFramework R-X + LR-4 解出合法 BL/BLR + 目标可执行)。R261 的 W^X"
+             " 窗口 max=0x7 含 X 且 PC 为合法 JIT 指令, 绝不被误抢。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
