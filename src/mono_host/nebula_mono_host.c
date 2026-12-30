@@ -2868,7 +2868,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        + LR-4 是合法 bl 且 target 可执行（dladdr 命中 UnityFramework），绝不误伤真实
        W^X 窗口（PC 处是合法指令，不会全0）。 */
 #ifdef __arm64__
-    if (ucv && r253_rescues < 256) {
+    if (ucv && r253_rescues < 4096) {
         ucontext_t *uc260 = (ucontext_t *)ucv;
         uintptr_t pc260 = (uintptr_t)uc260->uc_mcontext->__ss.__pc;
         uintptr_t lr260 = (uintptr_t)uc260->uc_mcontext->__ss.__lr;
@@ -2975,7 +2975,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         r253_rescues++;
                         if (g_logfp) {
                             fprintf(g_logfp,
-                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s max=0x%x sig=%d (n=%d/256)\n",
+                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s max=0x%x sig=%d (n=%d/4096)\n",
                                 rn260 >= 0 ? "blr-target" : "bl-target",
                                 (unsigned long)pc260, (unsigned long)target260,
                                 (unsigned long)lr260,
@@ -2991,7 +2991,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 uc260->uc_mcontext->__ss.__pc = lr260;
                 r253_rescues++;
                 if (g_logfp) {
-                    fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/256)\n",
+                    fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/4096)\n",
                             (unsigned long)pc260, (unsigned long)lr260,
                             di260.dli_sname ? di260.dli_sname : "?", r253_rescues);
                     fprintf(g_logfp,
@@ -5714,6 +5714,16 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 坏跳转判据 = 「PC与pc-4全0」OR「PC 页 max 无 X」(且仍要求 x17==PC +"
              " LR 在 UnityFramework R-X + LR-4 解出合法 BL/BLR + 目标可执行)。R261 的 W^X"
              " 窗口 max=0x7 含 X 且 PC 为合法 JIT 指令, 绝不被误抢。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R266] ===== R265 真机 PatchAll 跑满 -> 修 TryCast<Il2CppSystem.Object> 直取 + 坏跳转上限 4096 =====\n"
+             " R265 真机 BUILD=5539fd131e3b(iPad16,3/iOS18.6): PatchAll seq=339 ok=330, Chainloader startup complete, "
+             "13 次取指fault 全自愈, 256 次合法坏跳转重定向全打满上限; 托管层暴露最后一处异常:\n"
+             " ArgumentException: Il2CppSystem.Object is not an Il2Cpp reference type at Il2CppObjectBase.TryCast[Object]() "
+             "<- ConvertDelegate<UnityAction`2> <- NebulaPlugin.LoadInternal。根因: R197 SKIP 了 Il2CppSystem.Object cctor "
+             "-> CPS<Il2CppSystem.Object>.NativeClassPtr 恒 0, 而 R230 只修了 GetNativeClassPointer(Type), "
+             "TryCast/UnboxUnsafe 直接读静态字段绕开了它。\n"
+             " 修法: ①新增 tools/patch_trycast_classptr 在 TryCast<T>/UnboxUnsafe<T> 入口, NativeClassPtr=0 时回退 "
+             "GetNativeClassPointer(typeof(T)) 回写(正常路径零改动); ②坏跳转上限 256->4096 对齐 R261, 避免打满卡死。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
