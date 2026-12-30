@@ -1,4 +1,4 @@
-# ice star
+# Ice star
 
 > **Current version: R266 (2026-12-31, in development, no release candidate)**
 > Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
@@ -8,9 +8,9 @@
 
 ## Scope
 
-ice star is a BepInEx/IL2CPP mod load host for non-jailbroken iOS. The game itself is **AOT IL2CPP**, not Mono. The embedded arm64 MonoVM only provides JIT for mod IL; game code always runs as Unity AOT native code. Mod assemblies are untouched, with the goal of matching PC behavior.
+Ice star is a BepInEx/IL2CPP mod load host for non-jailbroken iOS. The game itself is **AOT IL2CPP**, not Mono. The embedded arm64 MonoVM only provides JIT for mod IL; game code always runs as Unity AOT native code. Mod assemblies are untouched, with the goal of matching PC behavior.
 
-Relation to the sister project [iceInEx](https://github.com/Aiden6652/iceInEx): iceInEx is a native iOS port of the official full BepInEx 6 chain. Once it passes on-device verification, its load chain will replace the one in ice star. Until then, ice star keeps maintaining and advancing the current load chain.
+Relation to the sister project [iceInEx](https://github.com/Aiden6652/iceInEx): iceInEx is a native iOS port of the official full BepInEx 6 chain. Once it passes on-device verification, its load chain will replace the one in Ice star. Until then, Ice star keeps maintaining and advancing the current load chain.
 
 This project is local client-side technical research only. It has no official connection to the game publisher or mod authors and does not touch official servers.
 

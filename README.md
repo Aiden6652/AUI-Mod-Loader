@@ -1,4 +1,4 @@
-# ice star
+# Ice star
 
 > **当前版本：R266（2026-12-31，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
@@ -8,9 +8,9 @@
 
 ## 定位
 
-ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本体是 **AOT IL2CPP**，不是 Mono；宿主自带的 arm64 MonoVM 只负责给模组 IL 提供 JIT，游戏代码始终由 Unity 的 AOT 原生代码执行。模组代码一行不改，目标是与 PC 行为一致。
+Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本体是 **AOT IL2CPP**，不是 Mono；宿主自带的 arm64 MonoVM 只负责给模组 IL 提供 JIT，游戏代码始终由 Unity 的 AOT 原生代码执行。模组代码一行不改，目标是与 PC 行为一致。
 
-与姊妹项目 [iceInEx](https://github.com/Aiden6652/iceInEx) 的关系：iceInEx 是按官方 BepInEx 6 全链做的 iOS 原生移植；它验收通过后，其加载链会替换进 ice star。在此之前，ice star 继续维护并推进当前这套加载链。
+与姊妹项目 [iceInEx](https://github.com/Aiden6652/iceInEx) 的关系：iceInEx 是按官方 BepInEx 6 全链做的 iOS 原生移植；它验收通过后，其加载链会替换进 Ice star。在此之前，Ice star 继续维护并推进当前这套加载链。
 
 本项目只做本地客户端技术研究，与游戏厂商及模组作者没有官方关系，不修改官方服务器。
 

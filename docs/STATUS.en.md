@@ -36,4 +36,4 @@
 
 1. R266 on-device retest: confirm `[R266]` banner, `PatchAll seq=339 ok=330`, and `Chainloader startup complete` followed by continued game startup.
 2. If uncovered bad-branch patterns remain, extend criteria using `[R262] 退回LR取证` and `[R264] LR-4直读` evidence.
-3. Cross-check with [iceInEx](https://github.com/Aiden6652/iceInEx), the native iOS port of the official full BepInEx 6 chain; once iceInEx passes on-device verification, replace ice star's load chain with it.
+3. Cross-check with [iceInEx](https://github.com/Aiden6652/iceInEx), the native iOS port of the official full BepInEx 6 chain; once iceInEx passes on-device verification, replace Ice star's load chain with it.

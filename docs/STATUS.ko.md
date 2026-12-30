@@ -36,4 +36,4 @@
 
 1. R266 실기기 재검증: `[R266]` 배너, `PatchAll seq=339 ok=330`, `Chainloader startup complete` 이후 게임 시작 흐름이 계속 진행되는지 확인
 2. 누락된 잘못된 분기 패턴이 있으면 `[R262] 退回LR取证` 및 `[R264] LR-4直读` 현장 증거로 판정 기준 확장
-3. 공식 BepInEx 6 전체 체인의 iOS 네이티브 포트인 [iceInEx](https://github.com/Aiden6652/iceInEx)와 상호 검증 후, iceInEx 실기기 통과 시 ice star의 로드 체인을 교체
+3. 공식 BepInEx 6 전체 체인의 iOS 네이티브 포트인 [iceInEx](https://github.com/Aiden6652/iceInEx)와 상호 검증 후, iceInEx 실기기 통과 시 Ice star의 로드 체인을 교체

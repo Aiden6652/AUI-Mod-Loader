@@ -1,4 +1,4 @@
-# ice star
+# Ice star
 
 > **현재 버전: R266 (2026-12-31, 개발 중, 배포 후보 없음)**
 > iOS에서 단일 dylib를 주입해 AOT IL2CPP 게임에 BepInEx 6 관리형 체인과 HarmonyX 모드를 로드합니다.
@@ -8,9 +8,9 @@
 
 ## 범위
 
-ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호스트입니다. 게임 본체는 **AOT IL2CPP**이며 Mono가 아닙니다. 내장 arm64 MonoVM은 모드 IL에만 JIT를 제공하고, 게임 코드는 항상 Unity AOT 네이티브 코드로 실행됩니다. 모드 어셈블리는 한 줄도 수정하지 않으며 목표는 PC와 동일한 동작입니다.
+Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호스트입니다. 게임 본체는 **AOT IL2CPP**이며 Mono가 아닙니다. 내장 arm64 MonoVM은 모드 IL에만 JIT를 제공하고, 게임 코드는 항상 Unity AOT 네이티브 코드로 실행됩니다. 모드 어셈블리는 한 줄도 수정하지 않으며 목표는 PC와 동일한 동작입니다.
 
-자매 프로젝트 [iceInEx](https://github.com/Aiden6652/iceInEx)와의 관계: iceInEx는 공식 BepInEx 6 전체 로드 체인의 iOS 네이티브 포트입니다. 실기기 검증을 통과하면 그 로드 체인이 ice star의 현재 체인을 대체합니다. 그 전까지 ice star는 현재 체인을 계속 유지하고 개선합니다.
+자매 프로젝트 [iceInEx](https://github.com/Aiden6652/iceInEx)와의 관계: iceInEx는 공식 BepInEx 6 전체 로드 체인의 iOS 네이티브 포트입니다. 실기기 검증을 통과하면 그 로드 체인이 Ice star의 현재 체인을 대체합니다. 그 전까지 Ice star는 현재 체인을 계속 유지하고 개선합니다.
 
 이 프로젝트는 로컬 클라이언트 기술 연구일 뿐이며 게임사 및 모드 제작자와 공식 관계가 없고 공식 서버를 건드리지 않습니다.
 

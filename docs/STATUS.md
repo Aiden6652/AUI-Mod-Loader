@@ -36,4 +36,4 @@
 
 1. R266 真机复测：确认 `[R266]` banner、`PatchAll seq=339 ok=330`、`Chainloader startup complete` 之后能继续进入游戏主流程。
 2. 若仍有未覆盖的坏跳转特征，按 `[R262] 退回LR取证` 与 `[R264] LR-4直读` 现场追加判据。
-3. 与 [iceInEx](https://github.com/Aiden6652/iceInEx) 的官方 BepInEx 6 全链 iOS 移植互相印证；iceInEx 真机验收通过后，把它的加载链换进 ice star。
+3. 与 [iceInEx](https://github.com/Aiden6652/iceInEx) 的官方 BepInEx 6 全链 iOS 移植互相印证；iceInEx 真机验收通过后，把它的加载链换进 Ice star。
