@@ -3196,17 +3196,28 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                    R251 回退进程级窗口，取指 fault 时先看 mono 窗口是否仍开着：
                    开着就 spin 等 mono disable_write 自己翻回 R-X，绝不中途抢翻；
                    窗口关后若已 R-X 直接重试(0 次主动翻页)，超时才主动翻回兜底。 */
-                if (n220 <= 512) {
+                /* [R261] R260 真机 BUILD=4c05ee39: PatchAll 339/330 满、心跳 102 次、
+                   Error loading [NebulaLoader] 彻底消失，首次走到 NebulaPlugin.LoadInternal
+                   -> SceneManager:.cctor -> IL2CPP.ResolveICall -> GenerateDelegateForMissingICall
+                   -> System.Type:GetConstructor。19 次 [R251] 取指fault 全自愈，最后一次
+                   0x1507c0000(prot=0x3 max=0x7 X=0 sig=10) 漏网转交 mono 崩。
+                   原因：R251 窗口 spin 仅 2048 次(205ms)，超时后 win_open 仍 1 时却
+                   主动 vm_protect 翻 R-X，打断 mono 正在写的活跃窗口；且单页上限 512 偏低。
+                   修法：spin 2048->8192(819ms)，超时后窗口仍开则【绝不抢翻】直接重试
+                   (等 mono disable_write 自己翻 R-X)；仅窗口已关且页确实无 X 才翻；
+                   上限 512->4096；每次打点带 [R261] 便于下次定死最后漏网路径。 */
+                if (n220 <= 4096) {
                     int win_open = nebula_mono_wx_window_open ? nebula_mono_wx_window_open() : 0;
                     int waited = 0;
-                    while (win_open && waited < 2048) {
+                    while (win_open && waited < 8192) {
                         struct timespec ts251 = {0, 100000};
                         nanosleep(&ts251, NULL);
                         waited++;
                         win_open = nebula_mono_wx_window_open();
                     }
-                    int need_flip = 1;
+                    int need_flip = 0;
                     if (!win_open) {
+                        need_flip = 1;
                         vm_address_t a251 = pg220;
                         vm_size_t s251 = 0;
                         vm_region_basic_info_data_64_t b251;
@@ -3226,8 +3237,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         if (mr249 == KERN_SUCCESS)
                             sys_icache_invalidate((void *)pg220, (size_t)ps220);
                     }
-                    if (g_logfp && (n220 <= 4 || n220 % 64 == 0 || waited > 0)) {
-                        fprintf(g_logfp, "[R251] 取指fault 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d win=%d wait=%d flip=%d mr=%d (n=%d/512)\n",
+                    if (g_logfp) {
+                        fprintf(g_logfp, "[R261] 取指fault 页=0x%lx pc=0x%lx prot=0x%x max=0x%x share=%d win=%d wait=%d flip=%d mr=%d (n=%d/4096)\n",
                                 (unsigned long)pg220, (unsigned long)pc220,
                                 bi220.protection, bi220.max_protection, bi220.shared,
                                 win_open, waited, need_flip, mr249, n220);
@@ -3237,7 +3248,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 }
                 if (g_logfp) {
                     fprintf(g_logfp,
-                            "[R249] 取指fault 超512次放弃自愈 页=0x%lx pc=0x%lx share=%d -> 转交mono\n",
+                            "[R261] 取指fault 超4096次放弃自愈 页=0x%lx pc=0x%lx share=%d -> 转交mono\n",
                             (unsigned long)pg220, (unsigned long)pc220, bi220.shared);
                     fflush(g_logfp);
                 }
@@ -5601,6 +5612,14 @@ static void *boot_thread_impl(void *arg) {
              " R260 改为现场从 LR-4 解码 bl imm26 得真实目标, 把 ucontext PC 修正到该目标、LR 不动,"
              " 让 AOT 函数真正执行并正常 ret; 严格护栏(x17==PC + PC全0/不可读 + LR/target 均在 UnityFramework"
              " 可执行段), 不翻页/不改 hook/不碰 AOT 与模组。真机打 [R260] 坏跳转重定向 kind=bl-target。");
+        hlog("[host][R261] ===== R260 真机首次进 NebulaPlugin.LoadInternal -> SceneManager..cctor -> ResolveICall，收敛 W^X 取指 fault 漏网 =====\n"
+             " R260 真机 BUILD=4c05ee39: Error loading [NebulaLoader] 彻底消失, PatchAll seq=339 ok=330,"
+             " 心跳 102 次, 托管栈首次走到 NebulaPlugin:LoadInternal -> SceneManager:.cctor"
+             " -> IL2CPP:ResolveICall -> GenerateDelegateForMissingICall -> System.Type:GetConstructor。\n"
+             " [R260] 坏跳转重定向 0 次(本阶段 19 次取指 fault 均是合法 JIT 页 W^X, 不是 AOT 坏跳转, 未误伤)。\n"
+             " 最后 0x1507c0000(prot=0x3 max=0x7 X=0 sig=10) 漏网: R251 spin 2048 次超时后窗口仍开"
+             " 却抢翻 R-X, 打断 mono 活跃写窗口。修法: spin 2048->8192 且窗口仍开绝不抢翻, 仅窗口关且"
+             " 页无 X 才翻; 单页上限 512->4096; 每次打 [R261] 取指fault 便于定死漏网路径。0降级。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
