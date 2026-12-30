@@ -1,4 +1,4 @@
-name: Ice star (desktop smoke test)
+name: ice star (desktop smoke test)
 
 # 新路线：把原版星云舰 C# 跑进 iOS AU。
 # 本 workflow 在 macos-14 runner 上编译「Mono 嵌入宿主」（C 宿主 + Engine.dll），
