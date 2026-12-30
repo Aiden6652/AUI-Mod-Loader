@@ -1,67 +1,68 @@
-# 架构设计（iOS-to-iOS 优先）
+# 架构设计
 
-## 核心边界（已与用户确认）
+[English](ARCHITECTURE.en.md) · [한국어](ARCHITECTURE.ko.md)
 
-> **玩法逻辑【全部纯本地】**：角色/技能/会议/投票/胜负，每台设备用相同规则**独立重算**，**不碰网络**。
-> **联机【只广播动作】**：网络层只把"谁对谁用了什么技能/投了谁"这类动作发给对端，两端各自本地重算 → 状态自然收敛。
+## 边界
 
-这套边界让联机兼容从"字节级复刻 PC 协议"降级成"两份构建互相对比"，难度骤降。
+- 游戏本体是 **AOT IL2CPP**，不是 Mono。宿主不做 AOT 重编译，也不替换 `GameAssembly` / `UnityFramework`。
+- 自编译 arm64 MonoVM 只给模组 IL 提供 JIT，与游戏 IL2CPP 域通过运行时符号与 interop 程序集桥接。
+- 不修改 IPA（除注入 dylib）、不修改模组 DLL、不修改 PC 原生联机。
+- 无越狱：不绕过系统保护，只使用苹果为调试预留的 `CS_DEBUGGED` / `MAP_JIT` 路径。
 
-## 总览
+## 启动与加载链
 
 ```
-┌──────────────────────────────────────────────────┐
-│  Among Us (iOS, IL2CPP, 脱壳)                      │
-│   ├─ 原版逻辑（任务/击杀/投票/建房）← 不变         │
-│   └─ 被 Hook 的网络收发点 / 输入按钮               │
-└───────────────┬──────────────────────────────────┘
-                │ Hook (Frida Interceptor, 自动处理 PAC)
-┌───────────────┴──────────────────────────────────┐
-│  nebula_ios_loader.dylib (自建加载器)              │
-│   ├─ loader.c          入口 / 网络+内核接线        │
-│   ├─ src/core/   ★纯本地玩法引擎（角色/技能/会议/胜负/修饰）│
-│   └─ src/net/    自洽网络层（iOS↔iOS，只广播动作）  │
-└───────────────────────────────────────────────────┘
-        ▲ Frida JS（src/frida/hook.js）按名解析 IL2CPP 方法并桥接 C
+注入 libnebula_standard.dylib
+  ├─ 宿主构造：符号解析、MonoVM 初始化、dllmap、P/Invoke shim
+  ├─ W^X 页翻转与 Dobby shim 就绪
+  ├─ 注册 SIGSEGV / SIGBUS 链式处理器（取指 fault + 坏跳转重定向）
+  ├─ 加载 BepInEx 托管程序集（core / prebuilt-interop / Cecil 补丁产物）
+  └─ 进入 BepInEx 链加载器 → PatchAll → Chainloader startup complete
 ```
 
-## 模块职责
+## W^X 与代码页自写
 
-### 1. 加载器（`src/dylib/loader.c`）
-- dylib 随 IPA 经 `LC_LOAD_DYLIB` 加载，`constructor` 启动即执行。
-- 已接入：本地内核初始化、本地动作→广播回调、对端动作→本地重算、RPC 注册。
-- 导出 `nebula_get_game()` 供 Frida/JS 取本地游戏实例指针。
-- IL2CPP 桥接 / 真实 Hook 注册为占位（待真机 dump 地址后填 `src/frida/hook.js`）。
+iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。宿主通过以下组合完成代码页改写：
 
-### 2. 纯本地玩法引擎（`src/core/`）★已完成可测
-- 角色：船员 / 内鬼 / 警长 / 工程师 / 小丑（框架稳定，后续扩）。
-- 技能：击杀 / 通风管 / 会议 / 投票 / 任务 / 破坏。
-- 会议-投票-驱逐、胜负判定（含中立小丑）、修饰（Auxiliary，位掩码，如 BAIT/加速）。
-- `nebula_core_set_action_cb`：本地发起的动作→广播。
-- **host 测试 `test_core.c` 全过**（gcc）。
+- **整页匿名化 + 线程冻结**：避免改写过程中其他线程取指；配合 `sys_icache_invalidate` 保证指令缓存一致。
+- **`MAP_JIT` 翻转**：`.text` / `.data` 段在 `vm_protect`、`prot=0x3 max=0x7 share=0` 等状态间切换，使用窗口页降低并发竞态。
+- **处理器兜底**：取指 fault 时按页属性判断是否需要翻回 RX，上限 4096 次；每次打印 `[R261] 取指fault` 便于定死漏网路径。
 
-### 3. 自洽网络层（`src/net/`）★已完成可测
-- 线格式 + 5 类 RPC（握手/角色/技能/胜负/状态）+ 收包分发。
-- 联机时只广播动作；对端收到→本地重算。
-- **host 测试 `test_protocol.c`/`test_dispatch.c` 全过**。
+## 坏跳转重定向（R260 – R266）
 
-### 4. Hook 管理器（`src/frida/hook.js`）★已完成结构，待真机地址
-- 配置驱动解析 IL2CPP 方法（抗 AU 更新：只改 `config.example.json`/dump 产出）。
-- 桥接 dylib 导出的 C 函数（`nebula_core_*` / `nebula_net_*`）。
-- 接管网络收发、击杀/会议输入、主循环驱动。
-- 一律用 Frida Interceptor（自动处理 W^X + PAC），不自搓 inline hook。
+真机中 AOT 代码会被间接劫持，跳到全 0 或垃圾数据页取指。判据逐步收敛为：
 
-## 验证手段（不依赖真机即可证明架构成立）
-- `tools/sim/protocol_sim.py`：双客户端联机状态收敛。
-- `tools/sim/core_sim.py`：纯本地逻辑 + 动作广播端到端。
-- `tools/sim/full_game_sim.py`：完整对局（击杀→会议→投票→驱逐→判胜负）两端收敛。
-- CI（`.github/workflows/build.yml`）：Linux 跑上述全部 + C 测试；macOS 交叉编译 iOS dylib。
+| 条件 | 说明 |
+|---|---|
+| `x16/x17 == PC` | 典型坏跳转寄存器特征 |
+| `pc_bad260` | PC 与 `pc-4` 均可读且全 0；读失败一律交给 R261 取指 fault，不误抢合法序言 |
+| `pc_noexec265` | PC 所在页 `max_protection` 无 `VM_PROT_EXECUTE`，覆盖全 0 与含垃圾数据的非全 0 落点 |
+| 栈页全 0 / RW 数据页垃圾 | 辅助现场特征 |
+| `LR` 在 UnityFramework R-X 页 | 保证可从 `LR-4` 取证 |
+| CPU 直读 `LR-4` | 链式处理器中 `vm_read_overwrite` 读 `__TEXT(share=1/prot=5)` 会返回成功却填 0，必须 `*(volatile uint32_t *)(lr-4)` |
+| 解 `bl imm26` / `blr Xn` | 把 `ucontext` 的 PC 修正到真实目标，`LR` 不动；不翻页、不改 hook、不碰 AOT 与模组 |
 
-## Hook 点（逻辑名，真实地址由 `dump.js` → `config` 补全）
-- `GameManager.Update` — 主循环/兜底胜负
-- `PlayerControl.FixedUpdate` — 移动/技能
-- 网络 `Send`/`Receive` 点 — 承载自定义消息
-- `KillButton.OnClick` / `EmergencyButton.OnClick` — 击杀/会议输入
+坏跳转重定向上限在 R266 由 256 提到 **4096**，与 R261 取指 fault 上限对齐，避免打满后卡死。
 
-## 为什么不手搓 inline hook
-iOS ARM64 有 PAC（指针认证），重定向控制流需正确签名否则 SIGILL。Frida 的 `Interceptor` 已处理 W^X 切换与 PAC，自搓风险高、维护难。
+## Dobby shim
+
+- `R60`：Dobby 静态链入主 dylib，否则 chainloader 报 `DllNotFoundException`。
+- `R61`：BepInEx6 IL2CPP 的 `DobbyDetour` 用两段式 `DobbyPrepare` / `DobbyCommit`，由 `nebula_dobby_shim.c` 用 `DobbyHook` 包出。
+- `R96b`：`DobbyDestroy` 必须是 shim 的 no-op 版，排除上游 `dobby.cpp.o`；否则 `UndoImpl` 调 `DobbyDestroy` → `DobbyCodePatch` 写回签名代码页触发 `SIGSEGV`。
+- `R85`：`kernel32.dll` 经 dllmap 指到主 dylib 自身，`GetModuleHandle*` / `GetProcAddress` no-op stub 强制导出。
+- `R64c`：`_SystemNative_IsATty` 强制导出，避免 CoreLib P/Invoke 落空。
+
+以上符号在 `build_ios.sh` 中逐项校验，缺项直接拒绝产出。
+
+## Cecil IL 补丁（R266）
+
+`tools/patch_trycast_classptr` 在构建期对 `Il2CppInterop.Runtime.dll` 做幂等 IL 补丁：
+
+- `Il2CppObjectBase.TryCast<T>()` 与 `UnboxUnsafe<T>()` 在 `Il2CppClassPointerStore<T>.NativeClassPtr == 0` 时，回退调用 `GetNativeClassPointer(typeof(T))` 并回写类指针。
+- 正常路径通过 `brtrue` 直达原入口，零额外开销。
+- 补丁带 IL 栈自检，构建期若 `dotnet` / `BEPINEX_CORE_DIR` / 工具缺失则拒绝产出。
+
+## 已知限制
+
+- 仍无发布候选；真机在 `Chainloader startup complete` 之后仍需继续验证完整启动流程。
+- 仿真与桌面冒烟测试不能替代真机验收，AOT 坏跳转与 W^X 竞态只在真机出现。

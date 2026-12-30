@@ -1,47 +1,62 @@
-# 快速开始（不想看文档版）
+# 快速上手
 
-> 命令都在**你的 Windows 电脑（MateBook）**上敲，iPad 只是被操作的目标。
-> iPad 需：脱壳 Among Us IPA + 已注入 Frida Gadget + 已开 JIT（你已有的 LiveContainer/SideStore 链路）。
+> 适用于已开启 JIT 的非越狱 iOS 设备（iPad / iPhone），以及一台用于注入重签的 macOS 或 Windows 电脑。
+> 当前仍为开发版，产物仅供调试，不是发布候选。
 
-## 0. 电脑上一次性装环境
+[English](QUICKSTART.en.md) · [한국어](QUICKSTART.ko.md)
 
-```powershell
-pip install frida-tools
-mkdir nebula && cd nebula
-npm init -y
-npm install frida-il2cpp-bridge
+## 1. 拿宿主 dylib
+
+从本仓库 GitHub Actions 的 **iOS 交叉编译 (arm64)** 工作流下载 artifact `nebula-il2cpp-host-ios`，解压得到 `libnebula_standard.dylib`。
+
+也可以本地编译（需 macOS + Xcode iPhoneOS SDK）：
+
+```bash
+bash scripts/build_mono_ios.sh
+bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 ```
 
-把仓库里的 `src/frida/dump.js` 和 `src/frida/hook.js` 放进这个文件夹。
+## 2. 准备脱壳 IPA
 
-## 1. 让 iPad 上的 Among Us 能被 Frida 连上
+需要目标游戏的**脱壳（已解密）IPA**，并且未做二次加密。把 `libnebula_standard.dylib` 和 BepInEx 目录（`BepInEx/core/`、`BepInEx/plugins/` 等）准备好。
 
-- 把 **Frida Gadget** dylib 和我们的 `nebula_ios_loader.dylib` 一起注入脱壳 IPA（见 `tools/inject.sh`），重签安装。
-- 用 LiveContainer / Sideloadly 启动并**开 JIT**。
-- iPad 用 USB 连电脑。
+## 3. 注入并重签
 
-## 2. 跑 dump，拿到方法地址清单
-
-```powershell
-frida -U -l dump.js -f com.innersloth.amongus 2>&1 | tee nebula_dump.json
+```bash
+./tools/inject.sh <脱壳IPA>
 ```
 
-## 3. 解析出你要的 Hook 点
+签名 entitlement 必须包含：
 
-```powershell
-python3 tools/parse_dump.py nebula_dump.json
-python3 tools/parse_dump.py nebula_dump.json --grep Role
-```
+- `com.apple.private.skip-library-validation`：否则 iOS 拒绝加载注入的 dylib，表现为游戏能开但模组无效果
+- `get-task-allow`：允许调试器附加以开启 JIT
 
-## 4. 写第一个 Hook
+用 SideStore / Sideloadly / LiveContainer 等侧载安装。
 
-编辑 `hook.js` 里 `TODO` 处，把 dump 到的真实方法名/逻辑填进去，再跑：
+## 4. 开启 JIT 并启动
 
-```powershell
-frida -U -l hook.js -f com.innersloth.amongus
-```
+启动时附加调试器以让系统置 `CS_DEBUGGED`，iOS 随之允许 JIT（可用已配好的 StikDebug 脚本 `scripts/StikDebug-Nebula.js` 或等价调试器附加方式）。
 
-看到 `[+] Hooked ...` 就说明链路通了——这就是 PoC 完成。
+## 5. 看日志
 
----
-后续：把星云舰玩法逻辑用 C++ 重写，挂到这些 Hook 点上；网络同步走 `src/net/`。
+宿主日志走 syslog 与设备 `Documents/` 下的日志文件。真机验收时重点看这些标记：
+
+| 标记 | 含义 |
+|---|---|
+| `[host][R266]` | 当前宿主版本 banner |
+| `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |
+| `Chainloader startup complete` | BepInEx 链加载器完成 |
+| `[R261] 取指fault` | W^X 取指异常，由页翻转自愈 |
+| `[R260] 坏跳转重定向` / `[R264] LR-4直读` | AOT 坏跳转重定向到真实目标 |
+| `[R266]` Cecil 补丁日志 | `TryCast` / `UnboxUnsafe` 的 `NativeClassPtr` 回退生效 |
+
+出现取指 fault 与坏跳转日志本身不代表崩溃，详细判读见 [日志与排障](docs/TROUBLESHOOTING.md)。
+
+## 常见坑
+
+- **游戏能开、模组没反应**：签名缺 `com.apple.private.skip-library-validation`
+- **没能开 JIT**：调试器未附加，或 `get-task-allow` 缺失
+- **没找到 BepInEx 目录**：确认 `Documents/BepInEx` 或 IPA 内对应路径已放入 core / plugins
+- **不是 OOM**：没有 jetsam / `SIGKILL` 时，取指 fault 与坏跳转属于可自愈异常，不要按内存不足处理
+
+更详细的机制见 [架构设计](docs/ARCHITECTURE.md)。

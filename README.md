@@ -1,80 +1,90 @@
-# AUI Mod Loader
+# Ice star
 
-> ## 开发状态（2026-12）
->
-> **无 brk 版本暂停开发。** 让应用自己写 UnityFramework 的签名代码页，在 iOS 18.6 / M4 上走不通（真机实测 `vm_write` 154 次全失败）。在不改 IPA、不改模组 DLL、保持 PC 联机一致的约束下，暂时没有别的路。哪天出现能做到 0 brk 的漏洞，再把这个分支捡起来。
->
-> **brk 版本继续开发。** R214 把逐条 brk 换成批量代写，真机 4 批 163 个 hook 全部写入、全程未卡死；R215 修了 `Class_FromIl2CppType` 空指针。这条线还在推进，但还没有发布候选。
->
-> 仓库和 CI 保持现状。技术细节和走过的死路，见仓库里的调研文档。
-
-在 iOS 上直接跑 Among Us 的 PC 端 BepInEx 模组。无 brk 版本暂停，brk 版本继续开发，没有发布版。
-
-前身是 Nebula-iOS-Port。对标的模组是星云舰（Nebula on the Ship，NOS），一个用 BepInEx 6 + HarmonyX 写的 Among Us 模组。
-
-本项目只做本地客户端的技术研究，与 Innersloth、星云舰作者都没有官方关系，不改官方服务器。
+> **当前版本：R266（2026-12-31，开发中，无发布候选）**
+> 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
+> 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
 [English](README.en.md) · [한국어](README.ko.md)
 
-## 现在能做什么
+## 定位
 
-- 编出注入用的 dylib，GitHub Actions 上能过
-- 把 dylib 注入脱壳后的 IPA，签名、侧载
-- 游戏启动时附加上调试器开 JIT，加载 Mono 运行时，把原版 `nebula.dll` 交给 BepInEx 执行
+Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本体是 **AOT IL2CPP**，不是 Mono；宿主自带的 arm64 MonoVM 只负责给模组 IL 提供 JIT，游戏代码始终由 Unity 的 AOT 原生代码执行。模组代码一行不改，目标是与 PC 行为一致。
 
-## 现在还做不到什么
+与姊妹项目 [iceInEx](https://github.com/Aiden6652/iceInEx) 的关系：iceInEx 是按官方 BepInEx 6 全链做的 iOS 原生移植；它验收通过后，其加载链会替换进 Ice star。在此之前，Ice star 继续维护并推进当前这套加载链。
 
-真机的完整流程没跑通。到 BepInEx 打补丁那一步能过，但进主菜单之前会 native 崩，音乐相关的桥接还有空指针问题。
+本项目只做本地客户端技术研究，与游戏厂商及模组作者没有官方关系，不修改官方服务器。
 
-所以现在没有可用版本。仓库和 CI 里产出的 dylib 都是调试用的，不是发布候选。
+## 真机进展
 
-## 怎么运作
+真机环境：iPad16,3 / iOS 18.6 / M4，已开启 JIT。
 
-不重写游戏逻辑。星云舰是 BepInEx/Harmony 模组，HarmonyX 靠运行时织补丁，而 iOS 默认不给 JIT。做法是往游戏里注入一个 dylib，在里面塞进 Mono 运行时，桥接游戏的 IL2CPP，让原版模组照常在 iOS 上执行。模组代码一行不改，目标是行为和 PC 一致。
+| 版本 | 关键结果 |
+|---|---|
+| R260 | AOT 反汇编定案：坏跳转来自同一条 `bl` 被劫持，改为从 `LR-4` 解 `bl imm26` 把 PC 修正到真实目标、`LR` 不动 |
+| R261 | 首次进入模组 `LoadInternal`，`PatchAll seq=339 ok=330`；收敛 W^X 取指 fault |
+| R262 | 收紧判据为「PC 与 `pc-4` 均可读且全 0」，不再误抢合法 AOT 序言；支持 `blr Xn` |
+| R263 / R264 | 发现链式信号处理中 `vm_read_overwrite` 读 UnityFramework `__TEXT` 返回成功却填 0，改为无条件 CPU 直读 `*(volatile uint32_t *)(lr-4)` |
+| R265 | 坏跳转判据扩到「PC 页永久无 X」；真机 `PatchAll seq=339 ok=330`、`Chainloader startup complete`、13 次取指 fault 全自愈、256 次坏跳转重定向成功但打满 256 上限 |
+| R266 | 坏跳转上限 256 → 4096；新增 Cecil 补丁工具，给 `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` 在 `NativeClassPtr == 0` 时回退 `GetNativeClassPointer(typeof(T))` 并回写 |
 
-- **Mono 嵌入**：dylib 自带 Mono 运行时，给模组提供 JIT
-- **IL2CPP 桥接**：运行时查 `libil2cpp` 的符号，读写字段、取方法指针装 hook
-- **Hook**：Dobby inline hook。可写的 JIT 页直接写，UnityFramework 签名代码页靠调试器代写（brk）。无 brk 版本暂停，brk 版本（批量代写）继续开发
-- **JIT**：靠系统调试器附加到游戏进程。附加后系统给进程 `CS_DEBUGGED`，iOS 随之允许 JIT。这是系统提供给调试用的正规路径
-- **APRR / TXM**：按目前的理解，这套做法没有绕过系统保护，只是把苹果为调试预留的口子放开来用
+**诊断结论**：日志中的取指 fault 与坏跳转都是可自愈的运行时异常，没有 jetsam、没有 `SIGKILL`，**不是 OOM**。当前仍未达到发布标准，CI 产物仅供调试。
+
+## 运作方式
+
+- **嵌入 MonoVM**：dylib 自带从源码交叉编译的 arm64 Mono，只跑模组 IL，不接管游戏 AOT 代码
+- **IL2CPP 桥接**：运行时解析 `libil2cpp` / UnityFramework 符号，获取类指针、方法指针与元数据
+- **Hook**：Dobby inline hook；`R60/R61/R96b` 把 `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy` 通过 shim 并入主 dylib，避免上游 `DobbyDestroy` 写回签名代码页
+- **W^X 与自写**：整页匿名化 + 线程冻结 + `MAP_JIT` 翻转，配合 `vm_protect` / `sys_icache_invalidate`，在 iOS 的 W^X 限制内完成代码页改写
+- **坏跳转重定向**：`SIGSEGV` / `SIGBUS` 链式处理器按 `x16/x17 == PC`、栈/PC 页全 0、PC 页 `max` 无 X、CPU 直读 `LR-4` 解 `bl`/`blr` 等特征识别 AOT 坏跳转，把 PC 修正到真实目标，上限 4096
+- **Cecil IL 补丁**：构建期对 `Il2CppInterop.Runtime.dll` 打幂等 IL 补丁，修 `NativeClassPtr` 为 0 的代理类解析
 
 ## 联机
 
-早期做过一套 iPad 对 iPad 的自洽联机：协议自己定，动作广播，两端各算各的。这条路已经废除。
+加载器只负责执行 PC 同款模组，不额外实现网络层。模组版本与插件一致时，联机能力来自模组本身。
 
-现在加载器跑的是 PC 同款模组，模组版本和插件一致就能和 PC 端互通联机。联机能力来自模组本身，加载器里不另做一套。
-
-## 历史
-
-- 前三天：用 C 重写星云舰（NOS），自己做玩法和网络层
-- 第四天起：换成现在的 mono 嵌入加载，直接跑原版模组。早期的 C 代码已经从仓库删除，只留 mono 这一套
-
-## 仓库结构
+## 目录结构
 
 ```
-src/mono_host/      mono 嵌入宿主：加载 Mono、JIT 探测、启动过渡、GC 看门狗
-scripts/            编译和打包脚本
-tools/              注入、重签
-.github/workflows/  build-ios.yml 编宿主 dylib，build.yml 做冒烟测试
+src/mono_host/      Mono 嵌入宿主、W^X 页翻转、坏跳转重定向、Dobby shim
+src/mono_host/bepinex-core/   BepInEx / HarmonyX / Il2CppInterop 托管程序集
+src/mono_host/prebuilt-interop/  预生成 IL2CPP interop 程序集
+tools/              注入、重签、Cecil IL 补丁工具
+scripts/            Mono iOS 交叉编译与打包脚本
+.github/workflows/  build-ios.yml（真机 dylib）、build.yml（桌面冒烟）
+docs/               架构、排障、状态与快速上手
 ```
 
-## 编译
+## 构建
 
-CI 上跑 `build-ios.yml` 编出 dylib，`build.yml` 做冒烟测试。
+CI 的 **iOS 交叉编译 (arm64)** 工作流产出 `libnebula_standard.dylib`（artifact：`nebula-il2cpp-host-ios`）。
 
-本地编译需要 macOS 和 Xcode 的 iPhoneOS SDK，跑 `scripts/build_mono_ios.sh`。
+本地构建需要 macOS + Xcode iPhoneOS SDK：
 
-## 注入和签名
-
+```bash
+bash scripts/build_mono_ios.sh
+bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 ```
+
+`build_ios.sh` 会强制校验 `mono_jit_init`、`DobbyHook`、`DobbyPrepare`、`DobbyDestroy`、`_SystemNative_IsATty`、`kernel32` no-op stub 等符号，缺任何一个都拒绝产出，并且要求产物目录只有一个 `.dylib`。
+
+## 注入与签名
+
+```bash
 ./tools/inject.sh <脱壳IPA>
 ```
 
-签名要带 `com.apple.private.skip-library-validation`，否则 iOS 不加载注入的 dylib，表现是游戏能开、但模组完全没效果。
+签名必须带 `com.apple.private.skip-library-validation`，否则 iOS 不加载注入的 dylib（游戏能开、模组完全没效果）。启动时需要附加调试器开启 JIT（见 [快速上手](QUICKSTART.md)）。
+
+## 文档
+
+- [快速上手](QUICKSTART.md)
+- [架构设计](docs/ARCHITECTURE.md)
+- [日志与排障](docs/TROUBLESHOOTING.md)
+- [真机状态与验收](docs/STATUS.md)
 
 ## 第三方组件
 
-宿主 dylib 编译进了几个开源组件，分发时各自带各自的许可证：
+宿主 dylib 编译进以下开源组件，各自遵守其许可证：
 
 - Mono 运行时：MIT
 - Dobby（inline hook）：Apache-2.0

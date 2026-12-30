@@ -1,85 +1,95 @@
-# AUI Mod Loader
+# Ice star
 
-> ## Development status (2026-12)
->
-> **The zero-brk build is paused.** Having the app write UnityFramework's signed code pages itself does not work on iOS 18.6 / M4 (154 `vm_write` failures on device). Under our constraints — no IPA changes, no mod DLL changes, behavior identical to PC multiplayer — there is no other route for now. We will pick this branch back up if a way to reach 0 brk shows up.
->
-> **The brk build continues.** R214 replaced per-hook brk with batched debugger writes: on device, 4 batches / 163 hooks were all written with no freeze. R215 fixed the `Class_FromIl2CppType` null pointer. This line is still in progress, but there is no release candidate yet.
->
-> The repo and CI stay as they are. The technical details and dead ends are in the research docs in this repo.
-
-Runs the PC BepInEx mods for Among Us directly on iOS. The zero-brk build is paused; the brk build is still in development. No release build.
-
-Formerly Nebula-iOS-Port. The target mod is Nebula on the Ship (NOS), a BepInEx 6 + HarmonyX mod for Among Us.
-
-This is local client-side research only. It has no official connection to Innersloth or the Nebula on the Ship authors, and does not touch the official servers.
+> **Current version: R266 (2026-12-31, in development, no release candidate)**
+> Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
+> No IPA rewriting, no mod DLL changes, no changes to PC native multiplayer.
 
 [简体中文](README.md) · [한국어](README.ko.md)
 
-## What works now
+## Scope
 
-- Builds the injection dylib; passes on GitHub Actions
-- Injects the dylib into a decrypted IPA, signs it, sideloads it
-- On game launch, attaches a debugger to enable JIT, loads the Mono runtime, and hands the stock `nebula.dll` to BepInEx
+Ice star is a BepInEx/IL2CPP mod load host for non-jailbroken iOS. The game itself is **AOT IL2CPP**, not Mono. The embedded arm64 MonoVM only provides JIT for mod IL; game code always runs as Unity AOT native code. Mod assemblies are untouched, with the goal of matching PC behavior.
 
-## What does not work yet
+Relation to the sister project [iceInEx](https://github.com/Aiden6652/iceInEx): iceInEx is a native iOS port of the official full BepInEx 6 chain. Once it passes on-device verification, its load chain will replace the one in Ice star. Until then, Ice star keeps maintaining and advancing the current load chain.
 
-The full flow on a real device is not working end to end. It gets through BepInEx patching, but crashes natively before reaching the main menu, and the music bridge still hits a null-pointer exception.
+This project is local client-side technical research only. It has no official connection to the game publisher or mod authors and does not touch official servers.
 
-There is no usable build right now. Every dylib in the repo and in CI is for debugging, not a release candidate.
+## On-device progress
+
+Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
+
+| Version | Key result |
+|---|---|
+| R260 | AOT disassembly pinpointed the bad branch: a single hijacked `bl`. PC is now corrected to the real `bl imm26` target from `LR-4`, leaving `LR` untouched |
+| R261 | First entry into mod `LoadInternal`, `PatchAll seq=339 ok=330`; tightened W^X instruction-fetch faults |
+| R262 | Tightened bad-branch criteria to "PC and `pc-4` both readable and all zero", avoiding false positives on valid AOT prologues; added `blr Xn` support |
+| R263 / R264 | Found that `vm_read_overwrite` returns `KERN_SUCCESS` but fills zeros when reading UnityFramework `__TEXT` inside chained signal handlers; switched to unconditional CPU read `*(volatile uint32_t *)(lr-4)` |
+| R265 | Expanded bad-branch criteria to "PC page permanently non-executable"; on device `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 13 instruction-fetch faults all self-healed, 256 bad-branch redirects succeeded but hit the 256 cap |
+| R266 | Raised bad-branch cap from 256 to 4096; added a Cecil tool to fall back `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` to `GetNativeClassPointer(typeof(T))` and write back when `NativeClassPtr == 0` |
+
+**Diagnosis**: instruction-fetch faults and bad-branch redirects in the log are self-healing runtime exceptions. There is no jetsam and no `SIGKILL` — **this is not OOM**. There is still no release candidate; CI artifacts are for debugging only.
 
 ## How it works
 
-Nothing in the game logic is rewritten. Nebula is a BepInEx/Harmony mod, HarmonyX weaves patches at runtime, and iOS disallows JIT by default. So we inject a dylib into the game, embed a Mono runtime inside it, bridge the game's IL2CPP, and let the stock mod run on iOS as-is. The mod code is untouched; the goal is for behavior to match PC.
-
-- **Embedded Mono**: the dylib carries its own Mono runtime to provide JIT for the mod
-- **IL2CPP bridge**: resolves `libil2cpp` symbols at runtime, reads and writes fields, grabs method pointers to install hooks
-- **Hooks**: Dobby inline hooks. Writable JIT pages are patched directly; UnityFramework's signed code pages are written through the debugger (brk). The zero-brk build is paused; the brk build (batched writes) continues
-- **JIT**: relies on attaching a system debugger to the game process. Once attached, the system sets `CS_DEBUGGED` and iOS allows JIT. This is the normal path iOS provides for debugging
-- **APRR / TXM**: as we understand it, this does not bypass system protections — it only opens up the interface Apple reserves for debugging
+- **Embedded MonoVM**: the dylib carries a source-built arm64 Mono that runs only mod IL and does not take over game AOT code
+- **IL2CPP bridge**: resolves `libil2cpp` / UnityFramework symbols at runtime to obtain class pointers, method pointers, and metadata
+- **Hooks**: Dobby inline hooks; `R60/R61/R96b` merge `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy` into the main dylib via a shim so upstream `DobbyDestroy` never writes back to signed code pages
+- **W^X and self-write**: whole-page anonymization + thread freezing + `MAP_JIT` flipping with `vm_protect` / `sys_icache_invalidate` to patch code pages within iOS W^X rules
+- **Bad-branch redirect**: chained `SIGSEGV` / `SIGBUS` handlers detect AOT bad branches via `x16/x17 == PC`, zeroed stack/PC pages, non-executable PC page `max`, and CPU-read `LR-4` `bl`/`blr` decoding; PC is corrected to the real target, cap 4096
+- **Cecil IL patch**: idempotent build-time IL patch on `Il2CppInterop.Runtime.dll` fixing proxy class resolution when `NativeClassPtr` is 0
 
 ## Multiplayer
 
-The early iPad-to-iPad self-contained multiplayer is dropped. It had its own protocol, broadcast actions, and each side recomputed state locally.
+The loader only runs the PC-equivalent mod and adds no network layer of its own. When mod versions and plugins match, multiplayer comes from the mod itself.
 
-Now the loader runs the same mod as PC. If the mod version and plugins match, multiplayer with PC works natively. Multiplayer comes from the mod itself; the loader does not add a separate layer.
-
-## History
-
-- First three days: rewrote Nebula (NOS) in C, with our own gameplay and network layer
-- From day four on: switched to the current embedded-Mono loader that runs the stock mod. The early C code has been removed from the repo; only the Mono path remains
-
-## Repo layout
+## Repository layout
 
 ```
-src/mono_host/      embedded Mono host: loads Mono, JIT probing, startup transition, GC watchdog
-scripts/            build and package scripts
-tools/              injection and re-signing
-.github/workflows/  build-ios.yml builds the host dylib, build.yml runs smoke tests
+src/mono_host/      embedded Mono host, W^X page flipping, bad-branch redirect, Dobby shim
+src/mono_host/bepinex-core/   BepInEx / HarmonyX / Il2CppInterop managed assemblies
+src/mono_host/prebuilt-interop/  prebuilt IL2CPP interop assemblies
+tools/              injection, re-signing, Cecil IL patch tools
+scripts/            Mono iOS cross-build and packaging scripts
+.github/workflows/  build-ios.yml (device dylib), build.yml (desktop smoke test)
+docs/               architecture, troubleshooting, status, quick start
 ```
 
 ## Building
 
-CI runs `build-ios.yml` to produce the dylib and `build.yml` for smoke tests.
+The CI workflow **iOS 交叉编译 (arm64)** produces `libnebula_standard.dylib` (artifact `nebula-il2cpp-host-ios`).
 
-A local build needs macOS with the Xcode iPhoneOS SDK: run `scripts/build_mono_ios.sh`.
+Local builds need macOS + Xcode iPhoneOS SDK:
+
+```bash
+bash scripts/build_mono_ios.sh
+bash src/mono_host/build_ios.sh "$HOME/mono-installs"
+```
+
+`build_ios.sh` enforces export checks for `mono_jit_init`, `DobbyHook`, `DobbyPrepare`, `DobbyDestroy`, `_SystemNative_IsATty`, and the `kernel32` no-op stubs; any missing symbol or extra `.dylib` aborts the build.
 
 ## Injection and signing
 
-```
+```bash
 ./tools/inject.sh <decryptedIPA>
 ```
 
-Signing must include `com.apple.private.skip-library-validation`. Without it iOS refuses to load the injected dylib: the game opens but the mod does nothing.
+The signature must include `com.apple.private.skip-library-validation`; otherwise iOS refuses to load the injected dylib (the game opens but the mod does nothing). Launch with a debugger attached to enable JIT (see [Quick start](QUICKSTART.en.md)).
+
+## Documentation
+
+- [Quick start](QUICKSTART.en.md)
+- [Architecture](docs/ARCHITECTURE.en.md)
+- [Logs and troubleshooting](docs/TROUBLESHOOTING.en.md)
+- [On-device status](docs/STATUS.en.md)
 
 ## Third-party components
 
-The host dylib is compiled with a few open-source components, each distributed under its own license:
+The host dylib is compiled with the following open-source components, each under its own license:
 
 - Mono runtime: MIT
 - Dobby (inline hook): Apache-2.0
 
-The mod-side BepInEx, HarmonyX, and Il2CppInterop are not distributed by this repo; see their respective upstreams for licenses.
+Mod-side BepInEx, HarmonyX, and Il2CppInterop are not distributed by this repo; see their respective upstreams.
 
 ## License
 

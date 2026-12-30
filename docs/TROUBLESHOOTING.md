@@ -1,74 +1,54 @@
-# 闪退排查（逐级二分）
+# 日志与排障
 
-注入后如果 Among Us 一开就闪退，**不要靠猜**——用两个开关逐级二分定位。
-开关用法：把对应文件放进 IPA 里、与可执行文件 `AmongUs` **同一目录**，重新签名安装。
+[English](TROUBLESHOOTING.en.md) · [한국어](TROUBLESHOOTING.ko.md)
 
-## 默认行为（最小侵入）
+## 先判是不是 OOM
 
-不放任何开关时，dylib 只做一件事：**每 3 秒在游戏主线程给玩家名字加上职业**。
-其余全部默认关闭：
+**不要按内存不足处理。** 真机崩溃日志里若没有 jetsam 事件、没有 `SIGKILL`，取指 fault（`SIGSEGV` / `SIGBUS`）与坏跳转重定向都是宿主可自愈的运行时异常，属于取指与 W^X 竞态，不是内存耗尽。边侧载边刷视频也不构成 OOM 证据。
 
-| 功能 | 默认 | 开启方式 |
+## 关键日志标记
+
+| 标记 | 含义 | 处理 |
 |---|---|---|
-| 玩家名字显示职业 | ✅ 开 | — |
-| **每帧 hook** | ❌ 关 | 放 `nebula_hook.txt` |
-| 按职业调整速度 | ❌ 关 | 放 `nebula_speed.txt` |
-| 身份界面文本替换 | ❌ 关 | 放 `nebula_role_text.txt` |
+| `[host][R266]` | 宿主版本 banner | 确认测的是当前包 |
+| `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
+| `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |
+| `[R261] 取指fault ... prot=0x3 max=0x7` | W^X 页无 X 导致取指异常 | 由页翻转自愈，数量少属正常 |
+| `[R260] 坏跳转重定向 kind=bl-target` | PC 已修正到真实 AOT 目标 | 正常 |
+| `[R262] 退回LR取证` | 未满足重定向条件，退回 LR | 需看 `lr-4` 与 PC 页属性 |
+| `[R264] LR-4直读 cpu=... vm_kr=... vm=...` | CPU 直读 `LR-4` 解 BL | `cpu` 与 `vm` 不一致说明 `vm_read` 填 0，正是 R264 要修的现象 |
+| `[R266]` Cecil 补丁日志 | `NativeClassPtr` 回退生效 | 正常 |
+| `ArgumentException: Il2CppSystem.Object is not an Il2Cpp reference type` | 代理类 `NativeClassPtr == 0` | R266 的 `TryCast` / `UnboxUnsafe` 回退覆盖此问题 |
+| `Error loading [NebulaLoader]` | 模组加载器启动失败 | 看前序 PatchAll 与坏跳转日志，不要只看这一行 |
 
-> 现成文件都在 `tools/flags/`，也可用
-> `./tools/inject.sh game.ipa --flag nebula_hook.txt` 自动塞进 IPA。
+## 常见症状
 
-## 逐级二分
-
-| 放这个文件 | 效果 | 如果还异常说明 |
+| 症状 | 原因 | 处理 |
 |---|---|---|
-| `nebula_no_bridge.txt` | **完全不启动游戏桥**（不碰 IL2CPP、不装 hook） | 异常与桥接无关 → 查注入/签名（见下） |
-| `nebula_no_name.txt` | 跑桥接，但**不写玩家名字** | 异常来自名字写入 |
-| 都不放 | 默认（只显示职业名） | — |
+| 游戏能开、模组完全没效果 | 签名缺 `com.apple.private.skip-library-validation` | 重签时补上 entitlement |
+| `DllNotFoundException: dobby` | Dobby 未静态链入主 dylib | 用 `build_ios.sh` 重编，校验 `DobbyHook` 导出 |
+| `EntryPointNotFoundException: DobbyPrepare` | `nebula_dobby_shim.c` 未链入 | 校验 `DobbyPrepare` / `DobbyCommit` 导出 |
+| `UndoImpl` 写回代码页 `SIGSEGV` | 命中上游 `DobbyDestroy` 而非 shim no-op | 校验 `DobbyDestroy` 导出且无 `DobbyGetVersion` |
+| `EntryPointNotFoundException: IsATty` | `_SystemNative_IsATty` 未导出 | `build_ios.sh` 强制导出并校验 |
+| `GetModuleHandleW` 找不到 | `kernel32` no-op stub 未导出 | 校验 `R85` 全部符号 |
+| 坏跳转打满上限后卡死 | 上限 256 不足 | 升级到 R266（上限 4096） |
+| 合法 AOT 序言被误判为坏跳转 | 把 `vm_read` 失败当作全 0 | 升级到 R262 及以后（收紧为 PC 与 `pc-4` 均可读且全 0） |
 
-**判定顺序**：先放 `nebula_no_bridge.txt`，再放 `nebula_no_name.txt`。
+## 提交日志时附上这些
 
-> 历史故障：**速度指数爆炸**（每轮 read→×1.5→write，10 秒 3300 倍）
-> 导致玩家飞出地图、Use 键失效、报告键常亮。已修为【基准值×系数】
-> 且默认关闭。**跨线程调 IL2CPP** 也已修：现经 GCD 主队列在游戏主线程执行。
+1. 宿主日志全文（含 `[host][R266]` banner 与 `PatchAll` 行）
+2. 崩溃前最后 50 行 `[R261]` / `[R260]` / `[R262]` / `[R264]` 记录
+3. 设备型号与 iOS 版本（例如 `iPad16,3 / iOS 18.6`）
+4. 包名/构建号（如 `BUILD=5539fd131e3b`）
+5. 是否开启 JIT、侧载方式、IPA 是否二次加密
 
-**判定顺序**：先放 `nebula_no_bridge.txt`
-- ✅ 不崩了 → 问题在游戏桥（IL2CPP 解析 / dump / hook）
-- ❌ 还是崩 → 问题在**注入或签名本身**：
-  - dylib 是否真的打进了 `Frameworks/` 且路径 `@executable_path/...` 正确
-  - 签名是否带 `tools/entitlements.plist`（尤其 `skip-library-validation`）
-  - dylib 的架构是否与 App 一致（都是 arm64）
+## 构建期自检
 
-## 常见崩溃原因（已修 / 需注意）
+`src/mono_host/build_ios.sh` 会做以下强制校验，任一失败都不会产出 `.dylib`：
 
-### ① 构造期调用 IL2CPP（曾导致闪退，已修）
-`__attribute__((constructor))` 执行时 **Unity 还没初始化 il2cpp**，
-此时 `il2cpp_domain_get()` 返回空/野指针，再取 assemblies 直接崩。
-**规则：构造期只做 mkdir / 日志 / 起线程；任何 IL2CPP 调用必须等 ready 之后。**
-现在轮询线程会先静置 5 秒再探测，且 dump/hook 都在就绪后执行。
-
-### ② 扫描符号表越界（已加校验）
-遍历所有镜像（含 dyld 共享缓存）时，部分镜像符号表不完整；
-`symoff / stroff / nsyms` 不校验会读到映射区外 → 闪退。
-现已按 segment 计算镜像大小并校验，无效则跳过该镜像。
-
-### ③ 替换 `MethodInfo->methodPointer` 撞 PAC
-若目标调用点做了指针认证（`autia`/`braa`），替换后会 SIGILL。
-判定：放 `nebula_no_hook.txt` 后不崩 → 即为此类。
-对策：退回第 3 级（JIT trampoline），或换用其他切入点。
-
-### ④ 插件文件异常
-`addons/` 里的 ZIP 若损坏，读取器已做边界处理；
-若仍怀疑，先清空 `addons/` 目录再试。
-
-## 看日志定位
-
-日志同时写 syslog 与 `Documents/nebula_log.txt`（需开文件共享）。
-电脑用 macOS「控制台」或 `idevicesyslog | grep Nebula-iOS` 查看。
-
-关键行：
-- `addons 已加载 N 个插件` → 插件系统正常
-- `poll: IL2CPP 已就绪` → 桥接起来了
-- `image[...] -> arm64 / arm64e` → ABI 与 PAC 风险
-- `poll: hook 安装结果 0` → 帧级拦截成功
-- `Update hook 生效中：已 N 帧` → 每帧逻辑在跑
+- `mono_jit_init` / `mono_domain_assembly_open` / `mono_runtime_invoke` / `mono_gc_collect`
+- `DobbyHook` / `DobbyPrepare` / `DobbyDestroy`
+- `_SystemNative_IsATty`
+- `kernel32` no-op stub 全套符号
+- `BEPINEX_CORE_DIR`、`dotnet` 与 Cecil 补丁工具齐备
+- 产物目录仅有一个 `.dylib`
