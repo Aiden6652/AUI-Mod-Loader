@@ -14,7 +14,7 @@
 | `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
 | `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | W^X 页无 X 导致取指异常 | 由页翻转自愈，数量少属正常 |
-| `[R260] 坏跳转重定向 kind=bl-target` | PC 已修正到真实 AOT 目标 | 正常 |
+| `[R270] 坏跳转重定向 kind=bl-target` | PC 已修正到真实 AOT 目标 | 正常 |
 | `[R262] 退回LR取证` | 未满足重定向条件，退回 LR | 需看 `lr-4` 与 PC 页属性 |
 | `[R264] LR-4直读 cpu=... vm_kr=... vm=...` | CPU 直读 `LR-4` 解 BL | `cpu` 与 `vm` 不一致说明 `vm_read` 填 0，正是 R264 要修的现象 |
 | `[R266]` Cecil 补丁日志 | `NativeClassPtr` 回退生效 | 正常 |

@@ -1,6 +1,6 @@
 # Ice star
 
-> **현재 버전: R269 (2026-12-31, 개발 중, 배포 후보 없음)**
+> **현재 버전: R270 (2026-12-31, 개발 중, 배포 후보 없음)**
 > iOS에서 단일 dylib를 주입해 AOT IL2CPP 게임에 BepInEx 6 관리형 체인과 HarmonyX 모드를 로드합니다.
 > IPA 수정 없음, 모드 DLL 수정 없음, PC 네이티브 멀티플레이 변경 없음.
 
@@ -29,6 +29,7 @@ Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호�
 | R267 | 실기기에서 상한에 걸리지 않고 잘못된 분기 283회 리디렉트; `UnityAction`2.op_Addition`의 null `this` NRE 수정(`TryCast` / `Cast` / `UnboxUnsafe`에 `this == null → default(T)` 가드); PC가 UDF 데이터 페이지에 떨어지는 판단 기준 추가 |
 | R268 | R267 IL 회귀 수정: null `this` 가드의 `brtrue`가 R266 `NativeClassPtr` 폴백 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException`이 재발; 프리픽스를 먼저 삽입하고 가드의 `brtrue`를 프리픽스 진입점으로 연결, 최종 IL 레이아웃에서 스택 검증 재실행 |
 | R269 | R268 실기기에서 관리자 계층 완전 통과(`Error loading [NebulaLoader]` 소멸); `(LR,target)` 잘못된 분기 쌍 반복 확인 추가로 4회 이후 PC 명령 바이트 의존 제거, 565회 후 포인터 데이터 페이지 낙착 누수 수정 |
+| R270 | fault 핸들러 최상단으로 잘못된 분기 총괄 처리 통합: `x16/x17 == PC`, PC 이상 신호 5종(전부 0 / `max`에 X 없음 / 미매핑 / UDF / 확정 쌍), LR·대상 이미지 제한 제거, 대상이 일시적 W^X 창일 때 spin 재확인; `(LR,target)` 2회 이상 확정, 64슬롯, 확정 쌍은 4096 상한 면제 |
 
 **진단 결론**: 로그의 명령어 인출 fault와 잘못된 분기 리디렉트는 자가 복구되는 런타임 예외입니다. jetsam도 `SIGKILL`도 없으며 **OOM이 아닙니다**. 아직 배포 후보는 없고 CI 산출물은 디버깅용입니다.
 

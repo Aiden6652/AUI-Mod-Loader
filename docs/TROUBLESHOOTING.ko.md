@@ -14,7 +14,7 @@
 | `PatchAll seq=339 ok=330` | BepInEx 패치 진행 완료 | 정상 |
 | `Chainloader startup complete` | BepInEx 체인로더 완료 | 정상 |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | 실행 불가 W^X 페이지 명령어 인출 fault | 페이지 플립으로 자가 복구, 소량은 정상 |
-| `[R260] 坏跳转重定向 kind=bl-target` | PC를 실제 AOT 목표로 보정 | 정상 |
+| `[R270] 坏跳转重定向 kind=bl-target` | PC를 실제 AOT 목표로 보정 | 정상 |
 | `[R262] 退回LR取证` | 리디렉트 조건 미충족, LR로 폴백 | `lr-4`와 PC 페이지 속성 확인 |
 | `[R264] LR-4直读 cpu=... vm_kr=... vm=...` | `LR-4` CPU 직독으로 BL 디코드 | `cpu`와 `vm`이 다르면 `vm_read`가 0을 채운 것으로 R264가 수정한 현상 |
 | `[R266]` Cecil 패치 로그 | `NativeClassPtr` 폴백 활성 | 정상 |

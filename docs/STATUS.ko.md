@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [English](STATUS.en.md)
 
-> 최종 업데이트: 2026-12-31 / R269
+> 최종 업데이트: 2026-12-31 / R270
 
 ## 테스트 환경
 
@@ -28,15 +28,16 @@
 | R267 | 실기기 재검증(저전력 모드 꺼짐): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 잘못된 분기 283/4096회 리디렉트, `ArgumentException` 해소; `UnityAction`2.op_Addition`의 null `this` NRE와 PC의 UDF 데이터 페이지 낙착 노출 |
 | R268 | R267 실기기 재검증에서 Cecil IL 회귀 노출: `brtrue -> orig`가 R266 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException` 재발 및 4096/4096 잘못된 분기 연쇄 발생; 삽입 순서와 최종 IL 스택 검증 수정 |
 | R269 | R268 실기기 `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` 완전 소멸, `mono_runtime_invoke` 관리 예외 없음, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded`가 NOS 코루틴 구동; 동일 AOT `bl`이 +0x790 간격으로 1MB 익명 데이터 영역을 565/4096회 훑은 뒤 PC가 포인터 데이터 페이지에 낙착해 UNKNOWN, `(LR,target)` 반복 확인 추가 후 재검증 대기 |
+| R270 | PC 낙착 형태를 쫓지 않고 잘못된 분기 총괄 처리로 누수 차원 전부 봉쇄: x16/x17·미매핑 페이지·UDF·전부 0·max에 X 없음·확정 쌍, LR·대상 이미지 제한 제거, 64슬롯 ≥2회 확정, 확정 쌍 4096 상한 면제, 대상 일시적 W^X 창 spin 재확인, 재검증 대기 |
 
 ## 현재 결론
 
 - BepInEx 체인로더가 실기기에서 `Chainloader startup complete`까지 실행됩니다.
 - 명령어 인출 fault와 잘못된 분기는 모두 자가 복구됩니다. 로그에 jetsam / `SIGKILL`이 없으며 **OOM이 아닙니다**.
-- 아직 배포 후보가 아닙니다. R269 실기기 재검증으로 565회 이후의 잘못된 분기가 모두 포착되어 로비까지 진입하는지 확인해야 합니다.
+- 아직 배포 후보가 아닙니다. R270 실기기 재검증으로 잘못된 분기 누수가 없고 로비까지 진입하는지 확인해야 합니다.
 
 ## 다음 단계
 
-1. R269 실기기 재검증: `[host][R269]` 배너, `[R269] 잘못된 분기 쌍 확인`, `Error loading [NebulaLoader]` 부재, `PatchAll seq=339 ok=330` 이후 게임 시작 흐름 및 로비 진입 확인
-2. 누락된 잘못된 분기 패턴이 있으면 `[R262] 退回LR取证` 및 `[R264] LR-4直读` 현장 증거로 판정 기준 확장
+1. R270 실기기 재검증: `[host][R270]` 배너, `[R270] 잘못된 분기 쌍 확인`, `Error loading [NebulaLoader]` 부재, `PatchAll seq=339 ok=330` 이후 게임 시작 흐름 및 로비 진입 확인
+2. 누락된 잘못된 분기 패턴이 있으면 `[R270] 坏跳转退回LR`, `PC_CTX` 및 `LR-4` 현장 증거로 판정 기준 확장
 3. 공식 BepInEx 6 전체 체인의 iOS 네이티브 포트인 [iceInEx](https://github.com/Aiden6652/iceInEx)와 상호 검증 후, iceInEx 실기기 통과 시 Ice star의 로드 체인을 교체

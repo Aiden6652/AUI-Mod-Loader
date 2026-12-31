@@ -1,6 +1,6 @@
 # Ice star
 
-> **当前版本：R269（2026-12-31，开发中，无发布候选）**
+> **当前版本：R270（2026-12-31，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
 > 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
@@ -29,6 +29,7 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 | R267 | 真机 283 次坏跳转重定向未打满上限；修 `UnityAction`2.op_Addition` 的 null `this` NRE（`TryCast` / `Cast` / `UnboxUnsafe` 加 `this==null → default(T)` 守卫）；坏跳转判据新增 PC 落 UDF 数据页 |
 | R268 | 修 R267 IL 回归：null `this` 守卫的 `brtrue` 跳过 R266 `NativeClassPtr` 回退前缀导致 `TryCast[Object]` `ArgumentException` 重现；改为先插前缀再插守卫且 `brtrue` 落前缀首条，最终 IL 布局上重跑栈校验 |
 | R269 | R268 真机托管层全通（`Error loading [NebulaLoader]` 消失）；新增 `(LR,target)` 坏跳转对重复确认，同一 AOT `bl` 命中 4 次后不再依赖 PC 处字节内容，修 565 次后 PC 落指针数据页的漏网 |
+| R270 | 坏跳转收拢为 fault handler 顶部统一总处置：兼容 `x16/x17 == PC`、五选一 PC 异常证据（全 0 / `max` 无 X / 页未映射 / UDF / 已确认对）、LR 与目标不限 image、target 瞬时 W^X spin 复查；`(LR,target)` 命中 ≥2 次即确认、64 槽、确认对不受 4096 配额限制，一次堵死后续落点容貌变化 |
 
 **诊断结论**：日志中的取指 fault 与坏跳转都是可自愈的运行时异常，没有 jetsam、没有 `SIGKILL`，**不是 OOM**。当前仍未达到发布标准，CI 产物仅供调试。
 

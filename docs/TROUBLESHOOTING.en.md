@@ -14,7 +14,7 @@
 | `PatchAll seq=339 ok=330` | BepInEx patch progress reached the end | Normal |
 | `Chainloader startup complete` | BepInEx chainloader finished | Normal |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | Instruction fetch on a non-executable W^X page | Self-healed by page flip; low counts are normal |
-| `[R260] 坏跳转重定向 kind=bl-target` | PC corrected to the real AOT target | Normal |
+| `[R270] 坏跳转重定向 kind=bl-target` | PC corrected to the real AOT target | Normal |
 | `[R262] 退回LR取证` | Redirect conditions not met, fell back to LR | Inspect `lr-4` and PC page protection |
 | `[R264] LR-4直读 cpu=... vm_kr=... vm=...` | CPU read of `LR-4` decoded BL | `cpu` differing from `vm` means `vm_read` filled zeros, the exact issue R264 fixes |
 | `[R266]` Cecil patch log | `NativeClassPtr` fallback active | Normal |

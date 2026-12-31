@@ -2711,8 +2711,10 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        落到 R261 翻 R-X 执行数据 -> UNKNOWN。合法 W^X 取指 fault 的 LR 分散在
        Mono JIT 各处，不会同一 (LR,target) 反复命中；故按重复次数确认坏跳转对后，
        不再依赖 PC 处字节内容，零误伤合法 JIT 窗口。 */
+    /* [R270] 确认表 16->64 槽，已确认对(hits>=2)永不淘汰：
+       避免高密度坏跳转对把早期确认项顶掉导致重新漏网。 */
     struct r269_pair { uintptr_t lr, target; int hits; };
-    static struct r269_pair r269_pairs[16];
+    static struct r269_pair r269_pairs[64];
     if (__sync_add_and_fetch(&r158_in, 1) > 1) {
         struct sigaction d; memset(&d, 0, sizeof(d));
         d.sa_handler = SIG_DFL; sigaction(sig, &d, NULL); raise(sig);
@@ -2878,194 +2880,203 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        + LR-4 是合法 bl 且 target 可执行（dladdr 命中 UnityFramework），绝不误伤真实
        W^X 窗口（PC 处是合法指令，不会全0）。 */
 #ifdef __arm64__
-    if (ucv && r253_rescues < 4096) {
-        ucontext_t *uc260 = (ucontext_t *)ucv;
-        uintptr_t pc260 = (uintptr_t)uc260->uc_mcontext->__ss.__pc;
-        uintptr_t lr260 = (uintptr_t)uc260->uc_mcontext->__ss.__lr;
-        uintptr_t x17260 = (uintptr_t)uc260->uc_mcontext->__ss.__x[17];
-        if (pc260 && lr260 >= 4 && x17260 == pc260) {
-            Dl_info di260;
-            vm_address_t alr260 = (vm_address_t)lr260;
-            vm_size_t slr260 = 0;
-            vm_region_basic_info_data_64_t blr260;
-            mach_msg_type_number_t clr260 = VM_REGION_BASIC_INFO_COUNT_64;
-            mach_port_t olr260 = MACH_PORT_NULL;
-            int lr_exec260 = vm_region_64(mach_task_self(), &alr260, &slr260,
-                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&blr260,
-                             &clr260, &olr260) == KERN_SUCCESS &&
-                lr260 >= alr260 && lr260 < alr260 + slr260 &&
-                (blr260.protection & VM_PROT_EXECUTE);
-            uint32_t pcins260 = 1, pcins260_m4 = 1;
-            mach_msg_type_number_t rp260 = 0, rp260_m4 = 0;
-            /* [R262] R261 真机最后一条 [R253] kind=top 的 pc=0x14d0065e0 在
-               PC_CTX 里明明是合法 AOT 函数序言(a9bc7bfd stp x29,x30 / 910003fd mov x29,sp),
-               却被 R260「vm_read 失败也算坏跳转」抢走并跳回 LR, 跳过合法函数后日志断。
-               坏跳转真实现场恒为「PC 处与 pc-4 均可读且全0」; vm_read 失败是页换出/释放
-               竞态, 必须交给 R261 取指 fault 自愈, 绝不跳 LR。 */
-            int pc_zero260 =
-                vm_read_overwrite(mach_task_self(), (vm_address_t)pc260, 4,
-                    (vm_address_t)&pcins260, &rp260) == KERN_SUCCESS &&
-                rp260 == 4 && pcins260 == 0 && pc260 >= 4 &&
-                vm_read_overwrite(mach_task_self(), (vm_address_t)(pc260 - 4), 4,
-                    (vm_address_t)&pcins260_m4, &rp260_m4) == KERN_SUCCESS &&
-                rp260_m4 == 4 && pcins260_m4 == 0;
-            /* [R265] R264 真机最后一条坏跳转落点换了容貌：pc=0x20c58f8b0
-               落在 0x20c58c000(prot=0x3 max=0x3 share=0, 28MB 匿名 RW 数据/线程页),
-               PC_CTX 含 ffffffff / 7707a7f3 / "ZTUM" 垃圾而非全0, sig=10。
-               R261 只接 max 含 X 的 W^X 窗口(max=0x7), R262 只接「PC与pc-4全0」,
-               故这条漏网转交 mono 崩。真正区分「坏跳转」与「合法 W^X 窗口」的不是
-               PC 处字节, 而是 PC 页【永久不可执行(max 无 X)】：W^X 窗口 max=0x7
-               含 X 且 PC 是合法 JIT 指令, 翻 R-X 即可自愈; 坏跳转落到 max=0x3
-               的数据页永远翻不出 X, 只能从 LR-4 解 BL 重定向。 */
-            vm_address_t apc265 = (vm_address_t)pc260;
-            vm_size_t spc265 = 0;
-            vm_region_basic_info_data_64_t bpc265; memset(&bpc265, 0, sizeof(bpc265));
-            mach_msg_type_number_t cpc265 = VM_REGION_BASIC_INFO_COUNT_64;
-            mach_port_t opc265 = MACH_PORT_NULL;
-            int pc_region_ok267 =
-                pc260 >= 4 &&
-                vm_region_64(mach_task_self(), &apc265, &spc265,
-                    VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bpc265,
-                    &cpc265, &opc265) == KERN_SUCCESS &&
-                pc260 >= apc265 && pc260 < apc265 + spc265;
-            int pc_noexec265 = pc_region_ok267 &&
-                !(bpc265.max_protection & VM_PROT_EXECUTE);
-            /* [R267] R266 真机 283 次坏跳转重定向接住后，最后一条落点变为
-               pc=0x1700493c0 @0x170048000(prot=0x3 max=0x7 share=0, 匿名数据区),
-               PC_CTX 是 "CFPReferencesShmemIndex/State" ASCII 字符串表,
-               PC 处 4 字节 0x00003000 = ARM64 UDF #0(未定义指令)。
-               该页 max 含 X 且 PC/pc-4 非全0, R262/R265 判据均漏网, 落到 R261
-               flip=1 翻 R-X 后执行 UDF -> UNKNOWN 崩。
-               合法 AOT/JIT 编译器永不生成 UDF(高16位=0) 指令, 故新增确定性判据:
-               PC 页可读且 *(volatile uint32_t*)pc 高16位=0 即认定跳进数据页,
-               与 x17==PC + LR R-X + LR-4 解 BL 目标 联合把关, 零误伤合法代码页。 */
-            int pc_udf267 = 0;
-            if (!pc_zero260 && pc_region_ok267 &&
-                (bpc265.protection & VM_PROT_READ)) {
-                uint32_t w267 = *(volatile uint32_t *)pc260;
-                pc_udf267 = ((w267 >> 16) == 0u);
-                if (pc_udf267 && g_logfp) {
-                    fprintf(g_logfp, "[R267] PC落数据页UDF pc=0x%lx ins=0x%08x prot=0x%x max=0x%x\n",
-                            (unsigned long)pc260, w267,
-                            (unsigned int)bpc265.protection,
-                            (unsigned int)bpc265.max_protection);
-                    fflush(g_logfp);
+    /* [R270] 坏跳转总处置（统一总入口，覆盖 R253/R255/R260/R265/R267/R269 全部漏网维度）
+       真机 R268 铁证：同一条 AOT bl (lr=0x118bc2a2c / lr-4=0x94011ea4 /
+       target=0x118c0a4b8, mono_class_get_checked) 以精确 +0x790 步长扫过
+       1MB 匿名数据区 565 次，PC 落点依次经历：栈页全0 -> RW 匿名全0 ->
+       ASCII 字符串表 UDF -> 普通指针数据(0x4f106900)。R262/R265/R267/R269
+       逐版给 PC 字节/页保护打补丁，永远追不完落点容貌。
+       根治：本块在取指 fault 自愈(R222/R251)与 mono handler 之前统一识别
+       「间接跳转寄存器 == PC」的确定性坏跳转，一律从 LR-4 解出真实 bl/blr
+       目标并重定向 ucontext PC（LR 不动，让 AOT 函数真执行并正常 ret）：
+         1) 间接寄存器 x17 或 x16 任一等于 PC（覆盖 Dobby ldr x17 / br x16 跳板）；
+         2) PC 异常证据五选一：PC/pc-4 全0 | PC 页 max 无 X | PC 页未映射 |
+            PC 处高16位=0(ARM64 UDF 数据空间) | 同一 (LR,target) 已确认；
+         3) (LR,target) 命中 >=2 次即确认，64 槽，已确认对永不淘汰、
+            且不受 4096 全局配额限制（避免打满后漏网）；
+         4) LR 只要求页 R-X（不再硬编码 UnityFramework/libnebula_standard，
+            覆盖 mono dylib / 其他 image 里的调用点）；
+         5) target 只要求页 R-X 且指令非全0/UDF（不再硬编码 shared==1 或
+            image 名，覆盖 mono JIT / 其他动态库里的真实目标）；
+         6) target 页瞬时不可执行时先 spin 512x100us 等 W^X 窗口关闭再复查，
+            仍失败才退回 LR，绝不无条件跳过 AOT 函数污染 x0/x19 状态。
+       护栏：合法 mono JIT W^X 取指 fault 的 PC 是当前 JIT 指令，x16/x17
+       不可能恰好等于 PC；且需上述 PC 异常证据或已确认对，零误伤。 */
+    if (ucv) {
+        ucontext_t *uc270 = (ucontext_t *)ucv;
+        uintptr_t pc270 = (uintptr_t)uc270->uc_mcontext->__ss.__pc;
+        uintptr_t lr270 = (uintptr_t)uc270->uc_mcontext->__ss.__lr;
+        uintptr_t x16270 = (uintptr_t)uc270->uc_mcontext->__ss.__x[16];
+        uintptr_t x17270 = (uintptr_t)uc270->uc_mcontext->__ss.__x[17];
+        int indirect270 = pc270 != 0 && lr270 >= 4 &&
+                          (x17270 == pc270 || x16270 == pc270);
+        if (indirect270) {
+            Dl_info di270, dt270;
+            /* LR 页 R-X 校验（R264 实证 CPU 可直接读同一页正在取的指令字节） */
+            vm_address_t alr270 = (vm_address_t)lr270;
+            vm_size_t slr270 = 0;
+            vm_region_basic_info_data_64_t blr270; memset(&blr270, 0, sizeof(blr270));
+            mach_msg_type_number_t clr270 = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t olr270 = MACH_PORT_NULL;
+            int lr_exec270 = vm_region_64(mach_task_self(), &alr270, &slr270,
+                             VM_REGION_BASIC_INFO_64, (vm_region_info_t)&blr270,
+                             &clr270, &olr270) == KERN_SUCCESS &&
+                lr270 >= alr270 && lr270 < alr270 + slr270 &&
+                (blr270.protection & VM_PROT_EXECUTE);
+            if (lr_exec270) {
+                /* PC 落点异常证据（五选一） */
+                uint32_t pcins270 = 1, pcins270_m4 = 1;
+                mach_msg_type_number_t rp270 = 0, rp270_m4 = 0;
+                int pc_zero270 =
+                    vm_read_overwrite(mach_task_self(), (vm_address_t)pc270, 4,
+                        (vm_address_t)&pcins270, &rp270) == KERN_SUCCESS &&
+                    rp270 == 4 && pcins270 == 0 && pc270 >= 4 &&
+                    vm_read_overwrite(mach_task_self(), (vm_address_t)(pc270 - 4), 4,
+                        (vm_address_t)&pcins270_m4, &rp270_m4) == KERN_SUCCESS &&
+                    rp270_m4 == 4 && pcins270_m4 == 0;
+                vm_address_t apc270 = (vm_address_t)pc270;
+                vm_size_t spc270 = 0;
+                vm_region_basic_info_data_64_t bpc270; memset(&bpc270, 0, sizeof(bpc270));
+                mach_msg_type_number_t cpc270 = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t opc270 = MACH_PORT_NULL;
+                int pc_region_ok270 =
+                    pc270 >= 4 &&
+                    vm_region_64(mach_task_self(), &apc270, &spc270,
+                        VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bpc270,
+                        &cpc270, &opc270) == KERN_SUCCESS &&
+                    pc270 >= apc270 && pc270 < apc270 + spc270;
+                int pc_unmapped270 = !pc_region_ok270;
+                int pc_noexec270 = pc_region_ok270 &&
+                    !(bpc270.max_protection & VM_PROT_EXECUTE);
+                int pc_udf270 = 0;
+                if (!pc_zero270 && pc_region_ok270 &&
+                    (bpc270.protection & VM_PROT_READ)) {
+                    uint32_t w270 = *(volatile uint32_t *)pc270;
+                    pc_udf270 = ((w270 >> 16) == 0u);
                 }
-            }
-            int r269_lr_known = 0;
-            for (int k269 = 0; k269 < 16; k269++)
-                if (r269_pairs[k269].lr == lr260 && r269_pairs[k269].hits > 0) {
-                    r269_lr_known = 1; break;
+                /* 无条件 CPU 直读 LR-4（R264：vm_read_overwrite 在链式 handler 里
+                   读 UnityFramework __TEXT 会成功但填 0，CPU 直读是唯一可信来源） */
+                uint32_t bl270 = *(volatile uint32_t *)(lr270 - 4);
+                uintptr_t target270 = 0;
+                int rn270 = -1;
+                if ((bl270 & 0xfc000000u) == 0x94000000u) {
+                    int64_t off270 = (int64_t)(bl270 & 0x03ffffffu) << 2;
+                    if (bl270 & 0x02000000u) off270 -= (int64_t)0x10000000LL;
+                    target270 = (lr270 - 4) + (uintptr_t)off270;
+                } else if ((bl270 & 0xfc1fffffu) == 0xd63f0000u) {
+                    rn270 = (int)((bl270 >> 5) & 0x1f);
+                    target270 = (uintptr_t)uc270->uc_mcontext->__ss.__x[rn270];
                 }
-            int pc_bad260 = pc_zero260 || pc_noexec265 || pc_udf267;
-            if (lr_exec260 && (pc_bad260 || r269_lr_known) &&
-                dladdr((void *)lr260, &di260) && di260.dli_fname &&
-                (strstr(di260.dli_fname, "UnityFramework") ||
-                 strstr(di260.dli_fname, "libnebula_standard"))) {
-                /* [R262] 现场解码 LR-4：bl imm26 或 blr Xn，推出真实目标 */
-                uint32_t bl260 = 0;
-                mach_msg_type_number_t rb260 = 0;
-                uintptr_t target260 = 0;
-                int rn260 = -1;
-                Dl_info dt260;
-                /* [R264] R263 真机仍 5 连 lr-4=0x00000000: vm_read_overwrite 在链式
-                   SIGSEGV handler 里读 UnityFramework __TEXT(share=1/prot=5) 返回
-                   KERN_SUCCESS 却填 0, 使 R263 的 !got260 CPU 直读分支从未执行。
-                   LR 页已由 lr_exec260 验过 R-X, CPU 可直接读同一页正在取的指令字节。
-                   UnityFramework.bin 校准 slide 反汇编铁证: 5 处 LR-4 依次是
-                   bl 0x94011ea4/9e/98/92/8c, 全部指向同一 AOT 元数据构造函数
-                   (stp x20,x19 / mov x19,x0 / bl ... / ldrh [x0,#0x120])。
-                   故无条件 CPU 直读覆盖, 并保留 vm_read 结果做取证。 */
-                uint32_t bl_vm260 = 0;
-                kern_return_t kr260 = vm_read_overwrite(mach_task_self(),
-                        (vm_address_t)(lr260 - 4), 4, (vm_address_t)&bl_vm260, &rb260);
-                bl260 = *(volatile uint32_t *)(lr260 - 4);
-                if (g_logfp) {
-                    fprintf(g_logfp,
-                        "[R264] LR-4直读 cpu=0x%08x vm_kr=0x%x vm=0x%08x lr=0x%lx\n",
-                        bl260, (unsigned int)kr260, bl_vm260, (unsigned long)lr260);
-                    fflush(g_logfp);
+                /* 查 (LR,target) 确认表 */
+                int slot270 = -1, hits270 = 0;
+                if (target270 >= 16) {
+                    for (int k270 = 0; k270 < 64; k270++)
+                        if (r269_pairs[k270].lr == lr270 &&
+                            r269_pairs[k270].target == target270) {
+                            slot270 = k270; hits270 = r269_pairs[k270].hits; break;
+                        }
                 }
-                if ((bl260 & 0xfc000000u) == 0x94000000u) {
-                    int64_t off260 = (int64_t)(bl260 & 0x03ffffffu) << 2;
-                    if (bl260 & 0x02000000u) off260 -= (int64_t)0x10000000LL;
-                    target260 = (lr260 - 4) + (uintptr_t)off260;
-                } else if ((bl260 & 0xfc1fffffu) == 0xd63f0000u) {
-                    rn260 = (int)((bl260 >> 5) & 0x1f);
-                    target260 = (uintptr_t)uc260->uc_mcontext->__ss.__x[rn260];
-                }
-                if (target260 >= 16) {
-                    vm_address_t at260 = (vm_address_t)target260;
-                    vm_size_t st260 = 0;
-                    vm_region_basic_info_data_64_t bt260;
-                    mach_msg_type_number_t ct260 = VM_REGION_BASIC_INFO_COUNT_64;
-                    mach_port_t ot260 = MACH_PORT_NULL;
-                    if (vm_region_64(mach_task_self(), &at260, &st260,
-                            VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bt260,
-                            &ct260, &ot260) == KERN_SUCCESS &&
-                        target260 >= at260 && target260 < at260 + st260 &&
-                        (bt260.protection & VM_PROT_EXECUTE) &&
-                        (bt260.shared == 1 ||
-                         (dladdr((void *)target260, &dt260) && dt260.dli_fname &&
-                          (strstr(dt260.dli_fname, "UnityFramework") ||
-                           strstr(dt260.dli_fname, "libnebula_standard"))))) {
-                        /* [R269] 同一 (LR,target) 命中 >=4 次即确认坏跳转对：
-                           之后 PC 处 4 字节即便是普通指针数据也直接重定向，
-                           不再漏给 R261 翻 R-X 后执行数据。 */
-                        int r269_slot = -1, r269_hits = 0;
-                        for (int k269 = 0; k269 < 16; k269++) {
-                            if (r269_pairs[k269].lr == lr260 &&
-                                r269_pairs[k269].target == target260) {
-                                r269_slot = k269; break;
+                int confirmed270 = (hits270 >= 2);
+                int pc_bad270 = pc_zero270 || pc_unmapped270 || pc_noexec270 ||
+                                pc_udf270 || confirmed270;
+                if (pc_bad270 && target270 >= 16) {
+                    /* target 页 R-X + 指令有效；瞬时 W^X 窗口则 spin 等待复查 */
+                    int target_ok270 = 0;
+                    for (int retry270 = 0; retry270 < 513 && !target_ok270; retry270++) {
+                        vm_address_t at270 = (vm_address_t)target270;
+                        vm_size_t st270 = 0;
+                        vm_region_basic_info_data_64_t bt270; memset(&bt270, 0, sizeof(bt270));
+                        mach_msg_type_number_t ct270 = VM_REGION_BASIC_INFO_COUNT_64;
+                        mach_port_t ot270 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &at270, &st270,
+                                VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bt270,
+                                &ct270, &ot270) == KERN_SUCCESS &&
+                            target270 >= at270 && target270 < at270 + st270 &&
+                            (bt270.protection & VM_PROT_EXECUTE)) {
+                            uint32_t tins270 = 0x1f2003d5; /* 默认合法 UDF 之外的占位 */
+                            if (bt270.protection & VM_PROT_READ) {
+                                tins270 = *(volatile uint32_t *)target270;
+                                target_ok270 = (tins270 != 0 && ((tins270 >> 16) != 0u));
+                            } else {
+                                target_ok270 = 1; /* execute-only 代码页，无 R 跳过字节检查 */
                             }
                         }
-                        if (r269_slot < 0) {
-                            for (int k269 = 0; k269 < 16; k269++)
-                                if (r269_pairs[k269].hits == 0) { r269_slot = k269; break; }
-                            if (r269_slot < 0) r269_slot = 0;
-                            r269_pairs[r269_slot].lr = lr260;
-                            r269_pairs[r269_slot].target = target260;
-                            r269_pairs[r269_slot].hits = 0;
+                        if (!target_ok270) {
+                            struct timespec ts270 = {0, 100000};
+                            nanosleep(&ts270, NULL);
                         }
-                        r269_hits = ++r269_pairs[r269_slot].hits;
-                        int r269_confirmed = (r269_hits >= 4);
-                        if (!pc_bad260 && !r269_confirmed)
-                            return; /* 未确认且 PC 处字节合法：交 R261，不抢合法 W^X 窗口 */
-                        uc260->uc_mcontext->__ss.__pc = target260;
+                    }
+                    if (target_ok270) {
+                        if (slot270 < 0) {
+                            /* 分配槽：空槽 > hits<2 低命中槽 > 全局最小 hits 槽（永不淘汰已确认对） */
+                            int best270 = -1, best_hits270 = 0x7fffffff;
+                            for (int k270 = 0; k270 < 64; k270++) {
+                                if (r269_pairs[k270].hits == 0) { best270 = k270; break; }
+                                if (r269_pairs[k270].hits < 2 &&
+                                    r269_pairs[k270].hits < best_hits270) {
+                                    best_hits270 = r269_pairs[k270].hits; best270 = k270;
+                                }
+                            }
+                            /* 全 64 槽均已是确认对时不分配、绝不淘汰，仍按 pc_bad 重定向 */
+                            if (best270 >= 0) {
+                                slot270 = best270;
+                                r269_pairs[slot270].lr = lr270;
+                                r269_pairs[slot270].target = target270;
+                                r269_pairs[slot270].hits = 0;
+                            }
+                        }
+                        if (slot270 >= 0) hits270 = ++r269_pairs[slot270].hits;
+                        confirmed270 = (hits270 >= 2);
+                        /* 已确认对不受 4096 配额限制；未确认对仍受配额保护 */
+                        if (confirmed270 || r253_rescues < 4096) {
+                            uc270->uc_mcontext->__ss.__pc = target270; /* LR 不动 */
+                            if (!confirmed270) r253_rescues++;
+                            if (g_logfp && (confirmed270 && hits270 == 2 ||
+                                            !confirmed270 || (hits270 % 128) == 0)) {
+                                int dlr270 = dladdr((void *)lr270, &di270);
+                                int dtg270 = dladdr((void *)target270, &dt270);
+                                if (confirmed270 && hits270 == 2)
+                                    fprintf(g_logfp,
+                                        "[R270] 坏跳转对确认 lr=0x%lx target=0x%lx sym=%s -> %s (命中2次, 永久不受PC字节/配额约束)\n",
+                                        (unsigned long)lr270, (unsigned long)target270,
+                                        (dlr270 && di270.dli_sname) ? di270.dli_sname : "?",
+                                        (dtg270 && dt270.dli_sname) ? dt270.dli_sname : "?");
+                                fprintf(g_logfp,
+                                    "[R270] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s "
+                                    "prot=0x%x max=0x%x sig=%d hits=%d conf=%d n=%d\n",
+                                    rn270 >= 0 ? "blr-target" : "bl-target",
+                                    (unsigned long)pc270, (unsigned long)target270,
+                                    (unsigned long)lr270,
+                                    (dlr270 && di270.dli_sname) ? di270.dli_sname : "?",
+                                    (dtg270 && dt270.dli_sname) ? dt270.dli_sname : "?",
+                                    (unsigned int)bpc270.protection,
+                                    (unsigned int)bpc270.max_protection,
+                                    sig, hits270, confirmed270, r253_rescues);
+                                fflush(g_logfp);
+                            }
+                            return;
+                        }
+                    }
+                }
+                /* 解码失败或 target 持久不可执行：仅在确定性坏跳转证据下退回 LR */
+                if (pc_zero270 || pc_unmapped270 || pc_noexec270 || pc_udf270 ||
+                    confirmed270) {
+                    if (r253_rescues < 4096) {
+                        uc270->uc_mcontext->__ss.__pc = lr270;
                         r253_rescues++;
                         if (g_logfp) {
-                            if (r269_hits == 4)
-                                fprintf(g_logfp,
-                                    "[R269] 坏跳转对确认 lr=0x%lx target=0x%lx sym=%s (已命中4次, 后续不受PC字节约束)\n",
-                                    (unsigned long)lr260, (unsigned long)target260,
-                                    di260.dli_sname ? di260.dli_sname : "?");
+                            int dlr270 = dladdr((void *)lr270, &di270);
                             fprintf(g_logfp,
-                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s max=0x%x sig=%d (n=%d/4096) r269=%d\n",
-                                rn260 >= 0 ? "blr-target" : "bl-target",
-                                (unsigned long)pc260, (unsigned long)target260,
-                                (unsigned long)lr260,
-                                di260.dli_sname ? di260.dli_sname : "?",
-                                dt260.dli_sname ? dt260.dli_sname : "?",
-                                (unsigned int)bpc265.max_protection, sig, r253_rescues,
-                                r269_confirmed);
+                                "[R270] 坏跳转退回LR pc=0x%lx -> lr=0x%lx bl=0x%08x target=0x%lx sym=%s (n=%d/4096)\n",
+                                (unsigned long)pc270, (unsigned long)lr270,
+                                bl270, (unsigned long)target270,
+                                (dlr270 && di270.dli_sname) ? di270.dli_sname : "?",
+                                r253_rescues);
                             fflush(g_logfp);
                         }
                         return;
                     }
                 }
-                /* BL/BLR 解码或目标校验失败时退回 R257 的 LR 恢复，打 [R262] 现场取证 */
-                uc260->uc_mcontext->__ss.__pc = lr260;
-                r253_rescues++;
-                if (g_logfp) {
-                    fprintf(g_logfp, "[R253] 坏跳转自愈 kind=top pc=0x%lx -> lr=0x%lx sym=%s (n=%d/4096)\n",
-                            (unsigned long)pc260, (unsigned long)lr260,
-                            di260.dli_sname ? di260.dli_sname : "?", r253_rescues);
-                    fprintf(g_logfp,
-                        "[R262] 退回LR取证 lr-4=0x%08x rn=%d target=0x%lx pcins=0x%08x pcins-4=0x%08x\n",
-                        bl260, rn260, (unsigned long)target260, pcins260, pcins260_m4);
-                    fflush(g_logfp);
-                }
-                return;
             }
         }
     }
@@ -3217,7 +3228,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 int r253_ok = 0;
                 if (ucv && lr250) {
                     Dl_info di253;
-                    if (r253_rescues < 128 && dladdr((void *)lr250, &di253) && di253.dli_fname &&
+                    if (r253_rescues < 4096 && dladdr((void *)lr250, &di253) && di253.dli_fname &&
                         (strstr(di253.dli_fname, "UnityFramework") ||
                          strstr(di253.dli_fname, "libnebula_standard"))) {
                         vm_address_t a253 = (vm_address_t)lr250;
@@ -3263,15 +3274,17 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                    LR=UnityFramework:mono_class_get_checked(+0x2c/+0x44/+0x5c)、
                    FP/SP 链不变。改为按「确定性特征」而非页保护判据识别，
                    放在取指 self-heal 之前，命中直接恢复 PC->LR，不翻页。 */
-                uintptr_t pc255 = 0, lr255 = 0, x17255 = 0;
+                uintptr_t pc255 = 0, lr255 = 0, x16255 = 0, x17255 = 0;
 #ifdef __arm64__
                 if (ucv) {
                     pc255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
-                    lr255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
-                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
+                    lr255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__lr;
+                    x16255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__x[16];
+                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__x[17];
                 }
 #endif
-                if (r253_rescues < 128 && pc255 && x17255 == pc255 && lr255) {
+                if (r253_rescues < 4096 && pc255 &&
+                    (x17255 == pc255 || x16255 == pc255) && lr255) {
                     Dl_info di255;
                     uint32_t pcins255 = 1;
                     mach_msg_type_number_t rp255 = 0;
@@ -5827,6 +5840,15 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R270] ===== 坏跳转总处置：一次补齐全部漏网维度（不追 PC 落点容貌）=====\n"
+             " R269 判据仍依赖 PC 字节/页 max，且仅认 x17 / 16 槽 / 4 次确认 / 4096 配额 /"
+             " UnityFramework LR 与目标，任一变化即漏网。R270 把坏跳转处置收拢为 fault handler"
+             " 顶部统一总入口：x17 或 x16 == PC + 五选一异常证据(PC/pc-4全0 | PC页max无X |"
+             " PC页未映射 | PC处UDF | 已确认对) + LR页R-X(不限image) + LR-4 无条件CPU直读解"
+             " bl/blr + target页R-X且指令有效(不限image/shared) + target瞬时W^X spin复查;"
+             " (LR,target) >=2 次即确认、64 槽永不淘汰已确认对、确认对不受 4096 配额限制;"
+             " 解码/目标失败才在同样确定性证据下退回 LR。合法 JIT W^X 取指 fault 的 x16/x17"
+             " 不等于 PC，零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);
