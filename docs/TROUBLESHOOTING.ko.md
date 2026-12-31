@@ -10,7 +10,8 @@
 
 | 마커 | 의미 | 조치 |
 |---|---|---|
-| `[host][R278]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
+| `[host][R280]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
+| `[R280] case=1 / case=2` | `[R280] 心跳` 中 `dl_delta<=0` 连续 2 轮→case=1 重建 vsync 驱动；`dl_delta>0`→case=2 恢复 Unity 帧回调 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 패치 진행 완료 | 정상 |
 | `Chainloader startup complete` | BepInEx 체인로더 완료 | 정상 |
