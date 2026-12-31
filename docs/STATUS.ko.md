@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [English](STATUS.en.md)
 
-> 최종 업데이트: 2026-12-31 / R274
+> 최종 업데이트: 2027-01-01 / R275
 
 ## 테스트 환경
 
@@ -28,16 +28,17 @@
 | R267 | 실기기 재검증(저전력 모드 꺼짐): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 잘못된 분기 283/4096회 리디렉트, `ArgumentException` 해소; `UnityAction`2.op_Addition`의 null `this` NRE와 PC의 UDF 데이터 페이지 낙착 노출 |
 | R268 | R267 실기기 재검증에서 Cecil IL 회귀 노출: `brtrue -> orig`가 R266 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException` 재발 및 4096/4096 잘못된 분기 연쇄 발생; 삽입 순서와 최종 IL 스택 검증 수정 |
 | R269 | R268 실기기 `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` 완전 소멸, `mono_runtime_invoke` 관리 예외 없음, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded`가 NOS 코루틴 구동; 동일 AOT `bl`이 +0x790 간격으로 1MB 익명 데이터 영역을 565/4096회 훑은 뒤 PC가 포인터 데이터 페이지에 낙착해 UNKNOWN, `(LR,target)` 반복 확인 추가 후 재검증 대기 |
+| R275 | R274 정지 샘플러 60×0.5s=30s 조기 종료 수정: 무한 루프로 복원 후 1초마다 전 스레드 `pc/lr/sp/fp/x16/x17` 및 target 현재 16바이트 기록, 정지 명령과 재덮어쓰기 여부 특정; 건너뜀·위조 0, PC와 완전 동일; 실기기 재검증 대기 |
 | R274 | IPA `0x1a8e4b8` 원본으로 AOT 진입점 전체 16바이트 복원(워드별 읽기 검증), R273의 8바이트 복원이 남긴 hook 꼬리 수정; 복원 후 순수 mach 스레드가 2초마다 전 스레드 `pc/lr/sp/x16/x17` 기록해 정지 위치 특정; 건너뜀·위조 0, PC와 멀티플레이 동일; 65536 상한·표류 절전·수렴 진단 유지, 실기기 재검증 대기 |
 
 ## 현재 결론
 
 - BepInEx 체인로더가 실기기에서 `Chainloader startup complete`까지 실행됩니다.
 - 명령어 인출 fault와 잘못된 분기는 모두 자가 복구됩니다. 로그에 jetsam / `SIGKILL`이 없으며 **OOM이 아닙니다**.
-- 아직 배포 후보가 아닙니다. R273 실기기에서 무한루프는 사라졌으나 복원 후 정지가 확인됨; R274 재검증으로 `[R274] ... readback=OK`를 확인하고, 여전히 정지하면 `[R274] 정지 샘플`로 정확한 명령 위치를 특정합니다.
+- 아직 배포 후보가 아닙니다. R274 실기기에서 `readback=OK` 및 무한루프·인출 폴트 소멸이 확인됐으나 복원 후 정지했고 샘플러가 30s에 만료돼 현장이 남지 않음; R275가 샘플러 수명을 수정해 다음 재검증에서 정지 명령을 특정합니다.
 
 ## 다음 단계
 
-1. R274 실기기 재검증: `[host][R274]` 배너, `[R274] 16바이트 원본 복원 ... readback=OK`, 반복 배드 분기 소멸, 정지 없음, GB급 로그 부재, 로비 진입 및 PC와 동일한 멀티플레이 확인; 정지 시 `[R274] 정지 샘플` 전 스레드 덤프 전송
+1. R275 실기기 재검증: `[host][R275]` 배너 확인; 정지 시 `[R275] 정지 샘플 alive` 및 전 스레드 `pc/lr/sp/fp/x16/x17` 덤프와 target 현재 16바이트 전송; 정지 없으면 로비 진입·GB급 로그 부재·PC와 동일한 멀티플레이 확인
 2. 누락된 잘못된 분기 패턴이 있으면 `[R270] 坏跳转退回LR`, `PC_CTX` 및 `LR-4` 현장 증거로 판정 기준 확장
 3. 공식 BepInEx 6 전체 체인의 iOS 네이티브 포트인 [iceInEx](https://github.com/Aiden6652/iceInEx)와 상호 검증 후, iceInEx 실기기 통과 시 Ice star의 로드 체인을 교체

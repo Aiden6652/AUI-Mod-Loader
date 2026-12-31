@@ -28,7 +28,7 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **`MAP_JIT` flipping**: segments switch between `vm_protect`, `prot=0x3 max=0x7 share=0`, and other states using a window page to reduce concurrency races.
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
-## Unified bad-branch dispatch (R260 – R274)
+## Unified bad-branch dispatch (R260 – R275)
 
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
@@ -39,7 +39,7 @@ On device, AOT code can be hijacked and fetch instructions from zeroed or garbag
 | `pc_noexec265` | PC page `max_protection` lacks `VM_PROT_EXECUTE`, covering both all-zero and non-zero garbage landing pages |
 | `pc_udf267` | PC page is readable and the upper 16 bits of `*(volatile uint32_t *)PC` are 0 (ARM64 `UDF` undefined-instruction space), covering string/ASCII data pages whose `max` still includes X |
 | `r269_pair` (64 slots in R270) | The `(LR, target)` pair is confirmed at ≥2 hits and never evicted; legitimate JIT W^X instruction-fetch faults never have `x16/x17 == PC` |
-| Restore full 16-byte AOT entry + equivalent redirect + hang sampling (R274) | Only when `bl=0x94011ea4` and the target entry matches the `add x17,x17,#imm; br x17` bad stub, restores all 16 verified IPA `0x1a8e4b8` original bytes (`a9be4ff4 / a9017bfd / 910043fd / aa0003f3`) via dual-map RW alias with per-word readback and icache flush (zero file I/O / malloc in handler), fixing residual hook stub tails left by R273's 8-byte restore; then redirects PC only to the real `bl` target decoded from `LR-4`, leaving LR/sp/registers untouched and never skipping an AOT call, keeping load path and multiplayer state identical to PC; on restore a pure-mach background thread dumps all threads' `pc/lr/sp/x16/x17` every 2s (no mono attach/dladdr, works under deadlock); retains global 65536 cap, drift throttling and convergence diagnostics |
+| Restore full 16-byte AOT entry + equivalent redirect + hang sampling (R274) | Only when `bl=0x94011ea4` and the target entry matches the `add x17,x17,#imm; br x17` bad stub, restores all 16 verified IPA `0x1a8e4b8` original bytes (`a9be4ff4 / a9017bfd / 910043fd / aa0003f3`) via dual-map RW alias with per-word readback and icache flush (zero file I/O / malloc in handler), fixing residual hook stub tails left by R273's 8-byte restore; then redirects PC only to the real `bl` target decoded from `LR-4`, leaving LR/sp/registers untouched and never skipping an AOT call, keeping load path and multiplayer state identical to PC; on restore a pure-mach background thread loops forever dumping all threads' `pc/lr/sp/fp/x16/x17` plus the target's current 16 bytes every 1s (fixes R274's sampler expiring after 30s; no mono attach/dladdr, works under deadlock); retains global 65536 cap, drift throttling and convergence diagnostics |
 | `pc_unmapped270` / target spin (R270) | Unmapped PC pages also count as bad jumps; no image/shared restriction on LR or target (R-X + non-zero/non-UDF instruction only); if the target is transiently inside a W^X window, spin 512×100µs and recheck, falling back to LR only when decoding or the target persistently fails |
 | Zeroed stack / RW data page garbage | Supporting scene evidence |
 | `LR` in UnityFramework R-X page | Ensures `LR-4` evidence is trustworthy |

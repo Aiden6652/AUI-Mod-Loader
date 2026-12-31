@@ -684,23 +684,36 @@ static void *watchdog_thread(void *arg) {
     return NULL;
 }
 
-/* [R274] AOT 入口恢复标志：R273 恢复成功置 1，触发全线程现场采样。 */
+/* [R275] AOT 入口恢复标志：R273/R274 恢复成功置 1，触发全线程现场采样。
+   R274 真机 BUILD=3fe7a9db0e6e 采样一行未出：线程自 boot 起 60 轮 x0.5s=30s
+   即退出，而恢复发生在约 100s 后，采样线程早已结束。R275 改无限循环。 */
 static volatile sig_atomic_t g_r274_restored = 0;
+static volatile uintptr_t g_r275_target = 0;
+static volatile sig_atomic_t g_r275_round = 0;
 
-/* [R274] 卡死现场采样：纯 mach task_threads + thread_get_state，每 2s 打所有线程
-   pc/lr/sp/x16/x17。不 attach mono、不取 dyld/malloc 锁、不调 dladdr，
-   即使整机死锁或 dyld 锁被占也能落盘，直接定位停在哪条指令。 */
-static void *neb_r274_hang_sample(void *arg)
+/* [R275] 卡死现场采样：纯 mach task_threads + thread_get_state，恢复后每 1s 打
+   全线程 pc/lr/sp/fp/x16/x17 及 target 入口 16 字节当前值。不 attach mono、
+   不取 dyld/malloc 锁、不调 dladdr，即使整机死锁也能落盘定位。 */
+static void *neb_r275_hang_sample(void *arg)
 {
     (void)arg;
-    for (int round = 0; round < 60; round++) {
+    for (;;) {
         if (!g_r274_restored) { usleep(500000); continue; }
+        int round = (int)++g_r275_round;
         if (g_logfp) {
+            uintptr_t tg = g_r275_target;
+            fprintf(g_logfp,
+                "[R275] 卡死采样 alive round=%d target=0x%lx words=%08x/%08x/%08x/%08x\n",
+                round, (unsigned long)tg,
+                tg ? *(volatile uint32_t *)(tg)      : 0u,
+                tg ? *(volatile uint32_t *)(tg + 4)  : 0u,
+                tg ? *(volatile uint32_t *)(tg + 8)  : 0u,
+                tg ? *(volatile uint32_t *)(tg + 12) : 0u);
             thread_act_array_t ths = NULL;
             mach_msg_type_number_t cnt = 0;
             kern_return_t kr = task_threads(mach_task_self(), &ths, &cnt);
             if (kr == KERN_SUCCESS) {
-                fprintf(g_logfp, "[R274] 卡死采样 round=%d threads=%u\n",
+                fprintf(g_logfp, "[R275] 卡死采样 round=%d threads=%u\n",
                         round, (unsigned)cnt);
                 for (mach_msg_type_number_t i = 0; i < cnt; i++) {
                     arm_thread_state64_t st;
@@ -709,24 +722,23 @@ static void *neb_r274_hang_sample(void *arg)
                                                         (thread_state_t)&st, &c);
                     if (kr2 == KERN_SUCCESS) {
                         fprintf(g_logfp,
-                            "[R274]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx x16=0x%llx x17=0x%llx\n",
+                            "[R275]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x16=0x%llx x17=0x%llx\n",
                             (unsigned)i,
                             (unsigned long long)st.__pc, (unsigned long long)st.__lr,
-                            (unsigned long long)st.__sp,
+                            (unsigned long long)st.__sp, (unsigned long long)st.__x[29],
                             (unsigned long long)st.__x[16],
                             (unsigned long long)st.__x[17]);
                     }
                 }
                 vm_deallocate(mach_task_self(), (vm_address_t)ths,
                               cnt * sizeof(thread_act_t));
-                fflush(g_logfp);
             } else {
-                fprintf(g_logfp, "[R274] 卡死采样 round=%d task_threads失败 kr=%d\n",
+                fprintf(g_logfp, "[R275] 卡死采样 round=%d task_threads失败 kr=%d\n",
                         round, (int)kr);
-                fflush(g_logfp);
             }
+            fflush(g_logfp);
         }
-        usleep(2000000);
+        usleep(1000000);
     }
     return NULL;
 }
@@ -738,7 +750,7 @@ static void start_watchdog(void) {
     pthread_t t;
     if (pthread_create(&t, NULL, watchdog_thread, NULL) == 0) pthread_detach(t);
     pthread_t ts;
-    if (pthread_create(&ts, NULL, neb_r274_hang_sample, NULL) == 0) pthread_detach(ts);
+    if (pthread_create(&ts, NULL, neb_r275_hang_sample, NULL) == 0) pthread_detach(ts);
 }
 
 // ---------------------------------------------------------------- 路径与 boot
@@ -3159,6 +3171,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                             *(volatile uint32_t *)(target270 + 4) == orig1_273 &&
                                             *(volatile uint32_t *)(target270 + 8) == orig2_274 &&
                                             *(volatile uint32_t *)(target270 + 12) == orig3_274;
+                                        g_r275_target = target270;
                                         g_r274_restored = 1;
                                         if (g_logfp) {
                                             fprintf(g_logfp,
@@ -6006,6 +6019,14 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R275] ===== 无限循环全线程卡死采样：修 R274 采样提前过期 =====\n"
+             " R274 真机 BUILD=3fe7a9db0e6e: 恢复完整 16 字节 readback=OK，\n"
+             " +0x790 活锁消失，但进入原 AOT 函数后整机卡死；[R274] 卡死采样\n"
+             " 一行未出——采样线程自 boot 起 60轮x0.5s=30s 即退出，而恢复\n"
+             " 发生在约 100s 后，采样早已结束，卡死现场完全丢失。\n"
+             " R275 采样改无限循环、恢复后每 1s 打全线程 pc/lr/sp/fp/x16/x17\n"
+             " 及 target 入口 16 字节当前值，一次抓死停在哪条指令、原字节是否\n"
+             " 被再次覆写。零跳过零伪造，与 PC 逐指令一致。0降级。\n");
         hlog("[host][R274] ===== 恢复完整 16 字节 AOT 入口 + 全线程卡死现场采样 =====\n"
              " R273 真机 BUILD=2ab74b8a3beb: readback=OK，+0x790 活锁与取指 fault\n"
              " 彻底消失，但重定向进原 AOT 函数后整机卡死(无崩溃无后续日志)。\n"
