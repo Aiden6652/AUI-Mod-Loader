@@ -43,7 +43,8 @@ bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 
 | 标记 | 含义 |
 |---|---|
-| `[host][R276]` | 当前宿主版本 banner |
+| `[host][R277]` | 当前宿主版本 banner |
+| `[R277] 分组` | 按 `(pc,lr,x16)` 对等待线程分组，给代表线程打 AAPCS64 fp 链与栈顶 8 字，定位主线程等待的锁/端口 |
 | `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |
 | `Chainloader startup complete` | BepInEx 链加载器完成 |
 | `[R261] 取指fault` | W^X 取指异常，由页翻转自愈 |
