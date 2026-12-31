@@ -1,6 +1,6 @@
 # Ice star
 
-> **Current version: R271 (2026-12-31, in development, no release candidate)**
+> **Current version: R272 (2026-12-31, in development, no release candidate)**
 > Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
 > No IPA rewriting, no mod DLL changes, no changes to PC native multiplayer.
 
@@ -30,7 +30,7 @@ Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
 | R268 | Fixed the R267 IL regression: the null-`this` guard `brtrue` jumped past the R266 `NativeClassPtr` fallback prefix, restoring `TryCast[Object]` `ArgumentException`; prefix is now emitted before the guard and `brtrue` lands on the prefix entry, with stack verification on the final IL layout |
 | R269 | R268 on-device managed layer fully clean (`Error loading [NebulaLoader]` gone); added `(LR,target)` bad-branch pair confirmation so after 4 hits redirection no longer depends on PC instruction bytes, fixing the leak at PC landing on pointer data after 565 redirects |
 | R270 | Unified bad-branch dispatch at the top of the fault handler: accepts `x16/x17 == PC`, five PC anomaly signals (all-zero / `max` without X / unmapped / UDF / confirmed pair), no image restriction on LR or target, and spin recheck when the target is transiently in a W^X window; `(LR,target)` confirmed at ≥2 hits, 64 slots, confirmed pairs exempt from the 4096 cap |
-| R271 | Bad-branch livelock breaker: a confirmed pair redirected ≥8 times without converging switches to returning to LR (skipping that `bl`); ≥32 LR returns without convergence trips the breaker and hands off to the mono handler. Global self-heal cap 65536, and fault traces throttled per-LR on drifting PCs (first 2 + every 512th), eliminating the R270 2.94M-redirect / 4GB-log livelock |
+| R272 | Equivalent redirect without skipping AOT: disassembly confirmed the R270 `bl` target is a normal AOT function, so returning to LR to skip it is forbidden (keeps the load path and multiplayer state identical to PC); confirmed pairs count toward the global 65536 cap, drift-chain traces throttled per LR, and `pc_back` write-back + target machine-code convergence diagnostics every 1024 hits |
 
 **Diagnosis**: instruction-fetch faults and bad-branch redirects in the log are self-healing runtime exceptions. There is no jetsam and no `SIGKILL` — **this is not OOM**. There is still no release candidate; CI artifacts are for debugging only.
 

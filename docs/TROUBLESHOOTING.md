@@ -15,7 +15,7 @@
 | `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | W^X 页无 X 导致取指异常 | 由页翻转自愈，数量少属正常 |
 | `[R270] 坏跳转重定向 kind=bl-target` | PC 已修正到真实 AOT 目标 | 正常 |
-| `[R271] 坏跳转活锁切换` / `[R271] 坏跳转活锁熔断` | 同一确认对重定向不收敛，已切退回 LR / 已熔断交 mono；不应出现 GB 级 host 日志 | 需继续看后续崩溃栈 |
+| `[R272] 收敛诊断` | 等价重定向不跳过 AOT；检查 `pc_back` 是否等于 `target`，host 日志不应膨胀到 GB 级 | 若不等则 PC 写回未生效 |
 | `[R262] 退回LR取证` | 未满足重定向条件，退回 LR | 需看 `lr-4` 与 PC 页属性 |
 | `[R264] LR-4直读 cpu=... vm_kr=... vm=...` | CPU 直读 `LR-4` 解 BL | `cpu` 与 `vm` 不一致说明 `vm_read` 填 0，正是 R264 要修的现象 |
 | `[R266]` Cecil 补丁日志 | `NativeClassPtr` 回退生效 | 正常 |

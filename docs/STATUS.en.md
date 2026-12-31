@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2026-12-31 / R271
+> Last updated: 2026-12-31 / R272
 
 ## Test environment
 
@@ -28,16 +28,16 @@
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
 | R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
 | R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
-| R271 | Bad-branch livelock breaker: confirmed pair redirected ≥8 times switches to LR return (skip `bl`), ≥32 LR returns trips the breaker to mono; global self-heal cap 65536 and per-LR trace throttling fix R270's 2.94M redirects / 4GB log |
+| R272 | Equivalent redirect to the real `bl` target with zero skips/forgery (identical load path and multiplayer state to PC); global self-heal cap 65536 including confirmed pairs, per-LR drift-chain trace throttling, `pc_back` write-back and target-entry machine-code diagnostics every 1024 hits; pending retest |
 
 ## Current conclusion
 
 - The BepInEx chainloader runs on device up to `Chainloader startup complete`.
 - Instruction-fetch faults and bad branches all self-heal; no jetsam / `SIGKILL` in the logs — **not OOM**.
-- Still not a release candidate: R271 needs an on-device retest to confirm the livelock breaker lets startup advance into the lobby without GB-scale logs.
+- Still not a release candidate: R272 needs an on-device retest to confirm no GB-scale logs and continued startup into the lobby without skipping any AOT call.
 
 ## Next steps
 
-1. R271 on-device retest: confirm `[host][R271]` banner, `[R271] 坏跳转活锁切换`, no `Error loading [NebulaLoader]`, and continued startup after `PatchAll seq=339 ok=330` into the lobby without GB-scale logs.
+1. R272 on-device retest: confirm `[host][R272]` banner, `[R272] 坏跳转对确认`, whether `[R272] 收敛诊断` `pc_back == target`, no GB-scale logs, lobby entry and PC-consistent multiplayer.
 2. If uncovered bad-branch patterns remain, extend criteria using `[R270] 坏跳转退回LR`, `PC_CTX` and `LR-4` evidence.
 3. Cross-check with [iceInEx](https://github.com/Aiden6652/iceInEx), the native iOS port of the official full BepInEx 6 chain; once iceInEx passes on-device verification, replace Ice star's load chain with it.
