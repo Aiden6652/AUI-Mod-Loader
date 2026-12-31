@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [English](STATUS.en.md)
 
-> 최종 업데이트: 2027-01-01 / R280
+> 최종 업데이트: 2027-01-01 / R281
 
 ## 테스트 환경
 
@@ -28,6 +28,7 @@
 | R267 | 실기기 재검증(저전력 모드 꺼짐): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 잘못된 분기 283/4096회 리디렉트, `ArgumentException` 해소; `UnityAction`2.op_Addition`의 null `this` NRE와 PC의 UDF 데이터 페이지 낙착 노출 |
 | R268 | R267 실기기 재검증에서 Cecil IL 회귀 노출: `brtrue -> orig`가 R266 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException` 재발 및 4096/4096 잘못된 분기 연쇄 발생; 삽입 순서와 최종 IL 스택 검증 수정 |
 | R269 | R268 실기기 `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` 완전 소멸, `mono_runtime_invoke` 관리 예외 없음, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded`가 NOS 코루틴 구동; 동일 AOT `bl`이 +0x790 간격으로 1MB 익명 데이터 영역을 565/4096회 훑은 뒤 PC가 포인터 데이터 페이지에 낙착해 UNKNOWN, `(LR,target)` 반복 확인 추가 후 재검증 대기 |
+| R281 | R280에서 UnityPause dlsym NULL 및 case=2 미복구 확인; UnityFramework dlopen 후 심볼 획득 + KVC로 UnityAppController._displayLink 복구, 실기기 NOS 로딩 애니메이션 확인 대기 |
 | R280 | R279 하트비트/vsync 프로브를 if 분기 자동 복구로 업그레이드: case=1 vsync 드라이버 재구성, case=2 Unity 프레임 콜백 복구; 공식 네이티브 API만, 성능 저하 0, 실기기 블랙스크린 복구 검증 대기 |
 | R278 | iPad 화면 크기로 NOS 로딩 애니메이션이 벗어나는 가설 배제; 순수 mach t0 PC 고주파 펄스(125×8ms)로 Unity 프레임 진행/정지 판별, 동작 변경 0, 실기기 블랙스크린 원인 판정 대기 |
 | R277 | R276 실기기 20바이트 복원 `readback=OK`, 배드 분기 라이브락 해소, `PatchAll 339/330` + NOS `DebugTools` 기동 후 모든 스레드가 Mach trap 대기에서 정지; `(pc,lr,x16)` 그룹별 순수 mach fp 체인 심화 샘플 추가, 동작 변경 0, 실기기 락/포트 특정 대기 |
