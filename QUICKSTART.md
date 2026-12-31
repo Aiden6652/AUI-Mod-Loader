@@ -43,13 +43,14 @@ bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 
 | 标记 | 含义 |
 |---|---|
-| `[host][R275]` | 当前宿主版本 banner |
+| `[host][R276]` | 当前宿主版本 banner |
 | `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |
 | `Chainloader startup complete` | BepInEx 链加载器完成 |
 | `[R261] 取指fault` | W^X 取指异常，由页翻转自愈 |
 | `[R270] 坏跳转重定向` / `[R264] LR-4直读` | AOT 坏跳转重定向到真实目标 |
 | `[R274] 恢复 target 完整 16 字节 AOT 原指令` | 按 IPA 原字节恢复入口 16 字节，`readback=OK` 后真执行原 AOT 函数 |
-| `[R275] 卡死采样 alive` | 恢复后无限循环每 1s 打全线程 `pc/lr/sp/fp/x16/x17` 与 target 当前 16 字节，定位卡死指令 |
+| `[R276] 恢复 target 完整 20 字节 AOT 原指令` | 含 `target-4` 的 `adrp x17 → b 0x1a81de0`，`readback=OK` 后原函数完整执行 |
+| `[R276] 卡死采样 alive` | 恢复后无限循环每 1s 打全线程 `pc/lr/sp/fp/x16/x17` 与 target-4 起 5 字，定位卡死指令 |
 | `[R268]` Cecil 补丁日志 | `TryCast` / `Cast` / `UnboxUnsafe` 的 null `this` 守卫 + `NativeClassPtr` 回退生效 |
 
 出现取指 fault 与坏跳转日志本身不代表崩溃，详细判读见 [日志与排障](docs/TROUBLESHOOTING.md)。

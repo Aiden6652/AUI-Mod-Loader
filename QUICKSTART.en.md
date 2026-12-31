@@ -43,13 +43,14 @@ Host logs go to syslog and to log files under `Documents/` on the device. Key ma
 
 | Marker | Meaning |
 |---|---|
-| `[host][R275]` | Current host version banner |
+| `[host][R276]` | Current host version banner |
 | `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |
 | `Chainloader startup complete` | BepInEx chainloader finished |
 | `[R261] 取指fault` | W^X instruction-fetch fault, self-healed by page flip |
 | `[R270] 坏跳转重定向` / `[R264] LR-4直读` | Bad AOT branch redirected to the real target |
 | `[R274] ... 16 字节 AOT 原指令` | Full 16-byte entry restored from IPA bytes; with `readback=OK` the real AOT function executes (no skip) |
-| `[R275] 卡死采样 alive` | After restore, loops forever dumping all threads' `pc/lr/sp/fp/x16/x17` and target's current 16 bytes every 1s to locate a hang |
+| `[R276] ... 20 字节 AOT 原指令` | 20-byte restore including `target-4` (`adrp x17 → b 0x1a81de0`); `readback=OK` lets the original function execute completely |
+| `[R276] 卡死采样 alive` | After restore, loops forever dumping all threads' `pc/lr/sp/fp/x16/x17` and 5 words from `target-4` every 1s |
 | `[R268]` Cecil patch log | `TryCast` / `Cast` / `UnboxUnsafe` null-`this` guard + `NativeClassPtr` fallback active |
 
 Instruction-fetch faults and bad-branch log lines by themselves do not mean a crash. See [Logs and troubleshooting](docs/TROUBLESHOOTING.en.md).

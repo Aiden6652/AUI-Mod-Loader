@@ -43,13 +43,14 @@ SideStore / Sideloadly / LiveContainer 등으로 사이드로드 설치합니다
 
 | 마커 | 의미 |
 |---|---|
-| `[host][R275]` | 현재 호스트 버전 배너 |
+| `[host][R276]` | 현재 호스트 버전 배너 |
 | `PatchAll seq=... ok=...` | BepInEx 패치 진행(R265 실기기 `seq=339 ok=330`) |
 | `Chainloader startup complete` | BepInEx 체인로더 완료 |
 | `[R261] 取指fault` | W^X 명령어 인출 fault, 페이지 플립으로 자가 복구 |
 | `[R270] 坏跳转重定向` / `[R264] LR-4直读` | 잘못된 AOT 분기를 실제 목표로 리디렉트 |
 | `[R274] 16바이트 원본 복원` | IPA 원본 16바이트 전체 복원, `readback=OK` 시 실제 AOT 함수 실행(건너뜀 없음) |
-| `[R275] 정지 샘플 alive` | 복원 후 무한 루프로 1초마다 전 스레드 `pc/lr/sp/fp/x16/x17` 및 target 현재 16바이트 기록, 정지 명령 위치 특정 |
+| `[R276] 20바이트 원본 복원` | `target-4`의 `adrp x17 → b 0x1a81de0` 포함 20바이트 복원, `readback=OK` 시 원본 함수 완전 실행 |
+| `[R276] 정지 샘플 alive` | 복원 후 무한 루프로 1초마다 전 스레드 `pc/lr/sp/fp/x16/x17` 및 `target-4`부터 5워드 기록 |
 | `[R268]` Cecil 패치 로그 | `TryCast` / `Cast` / `UnboxUnsafe`의 null `this` 가드 + `NativeClassPtr` 폴백 활성 |
 
 명령어 인출 fault와 잘못된 분기 로그가 나온 것 자체는 크래시를 뜻하지 않습니다. 자세한 판독은 [로그와 트러블슈팅](docs/TROUBLESHOOTING.ko.md)을 참고하세요.

@@ -703,8 +703,9 @@ static void *neb_r275_hang_sample(void *arg)
         if (g_logfp) {
             uintptr_t tg = g_r275_target;
             fprintf(g_logfp,
-                "[R275] 卡死采样 alive round=%d target=0x%lx words=%08x/%08x/%08x/%08x\n",
+                "[R276] 卡死采样 alive round=%d target=0x%lx words=%08x/%08x/%08x/%08x/%08x\n",
                 round, (unsigned long)tg,
+                tg ? *(volatile uint32_t *)(tg - 4)  : 0u,
                 tg ? *(volatile uint32_t *)(tg)      : 0u,
                 tg ? *(volatile uint32_t *)(tg + 4)  : 0u,
                 tg ? *(volatile uint32_t *)(tg + 8)  : 0u,
@@ -713,7 +714,7 @@ static void *neb_r275_hang_sample(void *arg)
             mach_msg_type_number_t cnt = 0;
             kern_return_t kr = task_threads(mach_task_self(), &ths, &cnt);
             if (kr == KERN_SUCCESS) {
-                fprintf(g_logfp, "[R275] 卡死采样 round=%d threads=%u\n",
+                fprintf(g_logfp, "[R276] 卡死采样 round=%d threads=%u\n",
                         round, (unsigned)cnt);
                 for (mach_msg_type_number_t i = 0; i < cnt; i++) {
                     arm_thread_state64_t st;
@@ -722,7 +723,7 @@ static void *neb_r275_hang_sample(void *arg)
                                                         (thread_state_t)&st, &c);
                     if (kr2 == KERN_SUCCESS) {
                         fprintf(g_logfp,
-                            "[R275]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x16=0x%llx x17=0x%llx\n",
+                            "[R276]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x16=0x%llx x17=0x%llx\n",
                             (unsigned)i,
                             (unsigned long long)st.__pc, (unsigned long long)st.__lr,
                             (unsigned long long)st.__sp, (unsigned long long)st.__x[29],
@@ -733,7 +734,7 @@ static void *neb_r275_hang_sample(void *arg)
                 vm_deallocate(mach_task_self(), (vm_address_t)ths,
                               cnt * sizeof(thread_act_t));
             } else {
-                fprintf(g_logfp, "[R275] 卡死采样 round=%d task_threads失败 kr=%d\n",
+                fprintf(g_logfp, "[R276] 卡死采样 round=%d task_threads失败 kr=%d\n",
                         round, (int)kr);
             }
             fflush(g_logfp);
@@ -3154,10 +3155,23 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                            执行完恢复的 stp/stp 后落进坏尾指令而死锁。
                                            按 IPA __TEXT,__text 0x1a8e4b8 原字节恢复
                                            完整 16 字节，逐条读回核对；同时记录前 4 字节。 */
+                                        /* [R276] R274 真机 pre4=9025f551 = adrp x17,#0x4bea8000：
+                                           Dobby 12 字节跳板实际从 target-4 (0x...4B4) 起，
+                                           即 adrp x17 / add x17,x17,#0x790 / br x17。
+                                           R274 只恢复 4B8~4C7 共 16 字节，漏掉 4B4 的
+                                           adrp x17；原本 4B4 是 b 0x1a81de0(0x17ffce4b)，
+                                           残留 adrp 会让走 4B4 的控制流污染 x17 并滑进
+                                           4B8 函数序言(参数/栈不匹配)而整机卡死。
+                                           R276 仅在 4B4 确为 adrp x17 时一并恢复，
+                                           共 20 字节逐字读回，零跳过零伪造。 */
                                         uint32_t pre4_274 = *(volatile uint32_t *)(target270 - 4);
+                                        int adrp17_276 =
+                                            ((pre4_274 & 0x9f00001fu) == 0x90000011u);
+                                        uint32_t orig4_276 = 0x17ffce4bu; /* b 0x1a81de0 */
                                         uint32_t old2_274 = w273[2], old3_274 = w273[3];
                                         uint32_t orig2_274 = 0x910043fdu; /* add x29,sp,#0x10 */
                                         uint32_t orig3_274 = 0xaa0003f3u; /* mov x19,x0 */
+                                        if (adrp17_276) w273[-1] = orig4_276;
                                         if (old2_274 != orig2_274) w273[2] = orig2_274;
                                         if (old3_274 != orig3_274) w273[3] = orig3_274;
                                         w273[0] = orig0_273;
@@ -3167,6 +3181,8 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                         sys_icache_invalidate((void *)page273,
                                                               (size_t)ps273);
                                         int ok273 =
+                                            (!adrp17_276 ||
+                                             *(volatile uint32_t *)(target270 - 4) == orig4_276) &&
                                             *(volatile uint32_t *)target270 == orig0_273 &&
                                             *(volatile uint32_t *)(target270 + 4) == orig1_273 &&
                                             *(volatile uint32_t *)(target270 + 8) == orig2_274 &&
@@ -3175,11 +3191,14 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                         g_r274_restored = 1;
                                         if (g_logfp) {
                                             fprintf(g_logfp,
-                                                "[R274] 恢复 target 完整 16 字节 AOT 原指令 "
-                                                "target=0x%lx pre4=%08x bad=%08x/%08x/%08x/%08x -> "
-                                                "orig=%08x/%08x/%08x/%08x src=%s readback=%s hits=%d\n",
-                                                (unsigned long)target270, pre4_274,
+                                                "[R276] 恢复 target 完整 20 字节 AOT 原指令 "
+                                                "target=0x%lx pre4=%08x(adrp17=%d) "
+                                                "bad=%08x/%08x/%08x/%08x -> "
+                                                "orig4=%08x orig=%08x/%08x/%08x/%08x "
+                                                "src=%s readback=%s hits=%d\n",
+                                                (unsigned long)target270, pre4_274, adrp17_276,
                                                 t0_273, t1_273, old2_274, old3_274,
+                                                orig4_276,
                                                 orig0_273, orig1_273, orig2_274, orig3_274,
                                                 src_273, ok273 ? "OK" : "NG", hits270);
                                             fflush(g_logfp);
@@ -6019,6 +6038,14 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R276] ===== 补恢复 4B4 的 adrp x17：根治 R274 卡死 =====\n"
+             " R274 真机 BUILD=3fe7a9db0e6e 铁证：pre4=0x9025f551 = adrp x17,\n"
+             " Dobby 12 字节跳板实际从 target-4(0x...4B4) 起(adrp/add/br x17)，\n"
+             " 原版 4B4=0x17ffce4b(b 0x1a81de0)。R274 只恢复 4B8~4C7 共 16 字节，\n"
+             " 残留 adrp x17 污染 x17 并让走 4B4 的控制流滑进 4B8 函数序言而卡死。\n"
+             " R276 仅在 4B4 确为 adrp x17 时一并恢复，共 20 字节逐字读回；\n"
+             " 保留 R275 无限循环全线程采样(扩打 target-4 起 5 字)。零跳过零伪造。\n"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。\n");
         hlog("[host][R275] ===== 无限循环全线程卡死采样：修 R274 采样提前过期 =====\n"
              " R274 真机 BUILD=3fe7a9db0e6e: 恢复完整 16 字节 readback=OK，\n"
              " +0x790 活锁消失，但进入原 AOT 函数后整机卡死；[R274] 卡死采样\n"
