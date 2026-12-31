@@ -2912,14 +2912,37 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
             vm_region_basic_info_data_64_t bpc265; memset(&bpc265, 0, sizeof(bpc265));
             mach_msg_type_number_t cpc265 = VM_REGION_BASIC_INFO_COUNT_64;
             mach_port_t opc265 = MACH_PORT_NULL;
-            int pc_noexec265 =
+            int pc_region_ok267 =
                 pc260 >= 4 &&
                 vm_region_64(mach_task_self(), &apc265, &spc265,
                     VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bpc265,
                     &cpc265, &opc265) == KERN_SUCCESS &&
-                pc260 >= apc265 && pc260 < apc265 + spc265 &&
+                pc260 >= apc265 && pc260 < apc265 + spc265;
+            int pc_noexec265 = pc_region_ok267 &&
                 !(bpc265.max_protection & VM_PROT_EXECUTE);
-            int pc_bad260 = pc_zero260 || pc_noexec265;
+            /* [R267] R266 真机 283 次坏跳转重定向接住后，最后一条落点变为
+               pc=0x1700493c0 @0x170048000(prot=0x3 max=0x7 share=0, 匿名数据区),
+               PC_CTX 是 "CFPReferencesShmemIndex/State" ASCII 字符串表,
+               PC 处 4 字节 0x00003000 = ARM64 UDF #0(未定义指令)。
+               该页 max 含 X 且 PC/pc-4 非全0, R262/R265 判据均漏网, 落到 R261
+               flip=1 翻 R-X 后执行 UDF -> UNKNOWN 崩。
+               合法 AOT/JIT 编译器永不生成 UDF(高16位=0) 指令, 故新增确定性判据:
+               PC 页可读且 *(volatile uint32_t*)pc 高16位=0 即认定跳进数据页,
+               与 x17==PC + LR R-X + LR-4 解 BL 目标 联合把关, 零误伤合法代码页。 */
+            int pc_udf267 = 0;
+            if (!pc_zero260 && pc_region_ok267 &&
+                (bpc265.protection & VM_PROT_READ)) {
+                uint32_t w267 = *(volatile uint32_t *)pc260;
+                pc_udf267 = ((w267 >> 16) == 0u);
+                if (pc_udf267 && g_logfp) {
+                    fprintf(g_logfp, "[R267] PC落数据页UDF pc=0x%lx ins=0x%08x prot=0x%x max=0x%x\n",
+                            (unsigned long)pc260, w267,
+                            (unsigned int)bpc265.protection,
+                            (unsigned int)bpc265.max_protection);
+                    fflush(g_logfp);
+                }
+            }
+            int pc_bad260 = pc_zero260 || pc_noexec265 || pc_udf267;
             if (lr_exec260 && pc_bad260 &&
                 dladdr((void *)lr260, &di260) && di260.dli_fname &&
                 (strstr(di260.dli_fname, "UnityFramework") ||
@@ -5724,6 +5747,20 @@ static void *boot_thread_impl(void *arg) {
              " 修法: ①新增 tools/patch_trycast_classptr 在 TryCast<T>/UnboxUnsafe<T> 入口, NativeClassPtr=0 时回退 "
              "GetNativeClassPointer(typeof(T)) 回写(正常路径零改动); ②坏跳转上限 256->4096 对齐 R261, 避免打满卡死。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R267] ===== R266 真机 283 次坏跳转接住 -> 修 op_Addition 的 null this NRE + UDF 数据页坏跳转 =====\n"
+             " R266 真机 BUILD=fe452ad31957(iPad16,3/iOS18.6, 关低电量模式): PatchAll seq=339 ok=330,"
+             " Chainloader startup complete, 坏跳转重定向 283/4096 未打满, ArgumentException 消失,"
+             " 但托管层推进到新一处异常:\n"
+             " NullReferenceException at Il2CppObjectBase.get_Pointer() <- TryCast[UnityAction`2]()"
+             " <- Cast[UnityAction`2]() <- UnityAction`2.op_Addition <- NebulaPlugin.LoadInternal。\n"
+             " 根因: SceneManager.sceneLoaded 首订阅时 C# 层传入 null UnityAction`2, interop 的"
+             " op_Addition 仍对其调 Cast<T>()/TryCast<T>(), null this 在 get_Pointer() 读 myGcHandle NRE;"
+             " 异常后同一 bl 坏跳转连扫匿名数据区 283 次, 最后 pc=0x1700493c0 落在 ASCII 字符串表"
+             " (ins=0x00003000 = ARM64 UDF #0, max=0x7), R262/R265 判据漏网, R261 翻 R-X 后执行 UDF 崩。\n"
+             " 修法: ①tools/patch_trycast_classptr 同时给 TryCast<T>/Cast<T>/UnboxUnsafe<T> 入口加"
+             " this==null -> return default(T) 守卫(PC 端 null delegate 相加语义一致, 非绕过);"
+             " ②坏跳转判据新增「PC 页可读且 PC 处高16位=0(UDF 未定义指令空间)」, 与 x17==PC +"
+             " LR-4 解 BL + 目标 R-X 联合把关, 零误伤合法 AOT/JIT 代码页。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

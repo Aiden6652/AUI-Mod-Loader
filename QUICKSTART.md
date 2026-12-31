@@ -43,12 +43,12 @@ bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 
 | 标记 | 含义 |
 |---|---|
-| `[host][R266]` | 当前宿主版本 banner |
+| `[host][R267]` | 当前宿主版本 banner |
 | `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |
 | `Chainloader startup complete` | BepInEx 链加载器完成 |
 | `[R261] 取指fault` | W^X 取指异常，由页翻转自愈 |
 | `[R260] 坏跳转重定向` / `[R264] LR-4直读` | AOT 坏跳转重定向到真实目标 |
-| `[R266]` Cecil 补丁日志 | `TryCast` / `UnboxUnsafe` 的 `NativeClassPtr` 回退生效 |
+| `[R267]` Cecil 补丁日志 | `TryCast` / `Cast` / `UnboxUnsafe` 的 null `this` 守卫 + `NativeClassPtr` 回退生效 |
 
 出现取指 fault 与坏跳转日志本身不代表崩溃，详细判读见 [日志与排障](docs/TROUBLESHOOTING.md)。
 

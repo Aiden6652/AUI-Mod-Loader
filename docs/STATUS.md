@@ -2,7 +2,7 @@
 
 [English](STATUS.en.md) · [한국어](STATUS.ko.md)
 
-> 最近更新：2026-12-31 / R266
+> 最近更新：2026-12-31 / R267
 
 ## 测试环境
 
@@ -24,16 +24,17 @@
 | R263 | LR-4 五连读回 0，定位 `vm_read_overwrite` 在链式处理器中读 `__TEXT` 填 0 |
 | R264 | `PatchAll seq=339 ok=330`、`Chainloader startup complete`；CPU 直读 `LR-4` 解出 `0x94011ea4`，2 次坏跳转重定向到真实 AOT 目标 |
 | R265 | `PatchAll seq=339 ok=330`、`Chainloader startup complete`、13 次取指 fault 全自愈、256 次坏跳转重定向成功但打满上限；扩展判据覆盖 PC 页永久无 X |
-| R266 | 上限提到 4096，新增 `TryCast` / `UnboxUnsafe` 的 `NativeClassPtr` 回退补丁；CI 出包与真机复测中 |
+| R266 | 上限提到 4096，新增 `TryCast` / `UnboxUnsafe` 的 `NativeClassPtr` 回退补丁；真机 256 上限不再打满，抛出新的 `TryCast[Object]` 异常 |
+| R267 | R266 真机关低电量模式复测：`PatchAll seq=339 ok=330`、`Chainloader startup complete`、283/4096 次坏跳转重定向、`ArgumentException` 消失；暴露 `UnityAction`2.op_Addition` 的 null `this` NRE 与 PC 落 UDF 数据页崩溃，已修并待复测 |
 
 ## 当前结论
 
 - BepInEx 链加载器已在真机跑通到 `Chainloader startup complete`。
 - 取指 fault 与坏跳转均可自愈；日志中没有 jetsam / `SIGKILL`，**不是 OOM**。
-- 仍未达到发布候选：R266 需要真机复测确认完整启动流程不再被坏跳转上限或 `NativeClassPtr == 0` 卡住。
+- 仍未达到发布候选：R267 需要真机复测确认 `NebulaPlugin.LoadInternal` 能完成 `sceneLoaded` 注册并进入大厅。
 
 ## 下一步
 
-1. R266 真机复测：确认 `[R266]` banner、`PatchAll seq=339 ok=330`、`Chainloader startup complete` 之后能继续进入游戏主流程。
+1. R267 真机复测：确认 `[R267]` banner、`[R267] TryCast<T> 已注入 R267 null this`、无 `Error loading [NebulaLoader]`、`PatchAll seq=339 ok=330` 之后能继续进入游戏主流程。
 2. 若仍有未覆盖的坏跳转特征，按 `[R262] 退回LR取证` 与 `[R264] LR-4直读` 现场追加判据。
 3. 与 [iceInEx](https://github.com/Aiden6652/iceInEx) 的官方 BepInEx 6 全链 iOS 移植互相印证；iceInEx 真机验收通过后，把它的加载链换进 Ice star。

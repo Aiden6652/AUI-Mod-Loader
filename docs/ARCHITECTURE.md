@@ -28,7 +28,7 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 - **`MAP_JIT` 翻转**：`.text` / `.data` 段在 `vm_protect`、`prot=0x3 max=0x7 share=0` 等状态间切换，使用窗口页降低并发竞态。
 - **处理器兜底**：取指 fault 时按页属性判断是否需要翻回 RX，上限 4096 次；每次打印 `[R261] 取指fault` 便于定死漏网路径。
 
-## 坏跳转重定向（R260 – R266）
+## 坏跳转重定向（R260 – R267）
 
 真机中 AOT 代码会被间接劫持，跳到全 0 或垃圾数据页取指。判据逐步收敛为：
 
@@ -37,6 +37,7 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 | `x16/x17 == PC` | 典型坏跳转寄存器特征 |
 | `pc_bad260` | PC 与 `pc-4` 均可读且全 0；读失败一律交给 R261 取指 fault，不误抢合法序言 |
 | `pc_noexec265` | PC 所在页 `max_protection` 无 `VM_PROT_EXECUTE`，覆盖全 0 与含垃圾数据的非全 0 落点 |
+| `pc_udf267` | PC 页可读且 `*(volatile uint32_t *)PC` 高 16 位为 0（ARM64 `UDF` 未定义指令空间），覆盖落在 ASCII/字符串数据页、但页 `max` 含 X 的坏跳转 |
 | 栈页全 0 / RW 数据页垃圾 | 辅助现场特征 |
 | `LR` 在 UnityFramework R-X 页 | 保证可从 `LR-4` 取证 |
 | CPU 直读 `LR-4` | 链式处理器中 `vm_read_overwrite` 读 `__TEXT(share=1/prot=5)` 会返回成功却填 0，必须 `*(volatile uint32_t *)(lr-4)` |
@@ -54,11 +55,12 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 
 以上符号在 `build_ios.sh` 中逐项校验，缺项直接拒绝产出。
 
-## Cecil IL 补丁（R266）
+## Cecil IL 补丁（R266 / R267）
 
 `tools/patch_trycast_classptr` 在构建期对 `Il2CppInterop.Runtime.dll` 做幂等 IL 补丁：
 
 - `Il2CppObjectBase.TryCast<T>()` 与 `UnboxUnsafe<T>()` 在 `Il2CppClassPointerStore<T>.NativeClassPtr == 0` 时，回退调用 `GetNativeClassPointer(typeof(T))` 并回写类指针。
+- `TryCast<T>()` / `Cast<T>()` / `UnboxUnsafe<T>()` 入口统一加 `this == null → return default(T)` 守卫，修 `UnityAction`2.op_Addition` 对 null delegate 调用 `Cast` 触发的 NRE；与非 null 路径的 PC 端语义一致。
 - 正常路径通过 `brtrue` 直达原入口，零额外开销。
 - 补丁带 IL 栈自检，构建期若 `dotnet` / `BEPINEX_CORE_DIR` / 工具缺失则拒绝产出。
 

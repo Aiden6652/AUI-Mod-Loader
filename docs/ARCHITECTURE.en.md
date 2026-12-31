@@ -28,7 +28,7 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **`MAP_JIT` flipping**: segments switch between `vm_protect`, `prot=0x3 max=0x7 share=0`, and other states using a window page to reduce concurrency races.
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
-## Bad-branch redirect (R260 – R266)
+## Bad-branch redirect (R260 – R267)
 
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
@@ -37,6 +37,7 @@ On device, AOT code can be hijacked and fetch instructions from zeroed or garbag
 | `x16/x17 == PC` | Typical bad-branch register signature |
 | `pc_bad260` | PC and `pc-4` both readable and all zero; a read failure is handed to R261 instruction-fetch fault instead of hijacking valid prologues |
 | `pc_noexec265` | PC page `max_protection` lacks `VM_PROT_EXECUTE`, covering both all-zero and non-zero garbage landing pages |
+| `pc_udf267` | PC page is readable and the upper 16 bits of `*(volatile uint32_t *)PC` are 0 (ARM64 `UDF` undefined-instruction space), covering string/ASCII data pages whose `max` still includes X |
 | Zeroed stack / RW data page garbage | Supporting scene evidence |
 | `LR` in UnityFramework R-X page | Ensures `LR-4` evidence is trustworthy |
 | CPU read of `LR-4` | In chained handlers `vm_read_overwrite` on `__TEXT(share=1/prot=5)` succeeds but fills zeros; must use `*(volatile uint32_t *)(lr-4)` |
@@ -54,11 +55,12 @@ R266 raised the bad-branch cap from 256 to **4096**, matching the R261 instructi
 
 `build_ios.sh` checks every symbol above and refuses to produce an artifact if any is missing.
 
-## Cecil IL patch (R266)
+## Cecil IL patch (R266 / R267)
 
 `tools/patch_trycast_classptr` applies an idempotent build-time IL patch to `Il2CppInterop.Runtime.dll`:
 
 - In `Il2CppObjectBase.TryCast<T>()` and `UnboxUnsafe<T>()`, when `Il2CppClassPointerStore<T>.NativeClassPtr == 0`, fall back to `GetNativeClassPointer(typeof(T))` and write back the class pointer.
+- All three of `TryCast<T>()` / `Cast<T>()` / `UnboxUnsafe<T>()` guard `this == null -> return default(T)` at entry, fixing the NRE when `UnityAction`2.op_Addition` calls `Cast` on a null delegate; matches PC semantics for null operands.
 - The normal path branches directly to the original entry via `brtrue` with zero extra cost.
 - The patch includes IL stack self-checks; the build refuses to output if `dotnet`, `BEPINEX_CORE_DIR`, or the tooling is missing.
 

@@ -28,7 +28,7 @@ iOS는 실행 페이지에 W^X를 적용하며 UnityFramework `__TEXT`는 서명
 - **`MAP_JIT` 플립**: `vm_protect`, `prot=0x3 max=0x7 share=0` 등 상태 간 세그먼트 전환에 윈도우 페이지를 사용해 동시성 경합을 줄입니다.
 - **핸들러 폴백**: 명령어 인출 fault 시 페이지 속성으로 RX 복구 필요 여부를 판단해 최대 4096회 처리하고 `[R261] 取指fault`를 기록합니다.
 
-## 잘못된 분기 리디렉트 (R260 – R266)
+## 잘못된 분기 리디렉트 (R260 – R267)
 
 실기기에서 AOT 코드가 탈취되어 0 또는 쓰레기 데이터 페이지에서 명령어를 인출할 수 있습니다. 판정 기준은 다음으로 수렴했습니다:
 
@@ -37,6 +37,7 @@ iOS는 실행 페이지에 W^X를 적용하며 UnityFramework `__TEXT`는 서명
 | `x16/x17 == PC` | 전형적인 잘못된 분기 레지스터 특징 |
 | `pc_bad260` | PC와 `pc-4` 모두 읽을 수 있고 전부 0. 읽기 실패는 R261 명령어 인출 fault로 넘겨 정상 프롤로그 오판 방지 |
 | `pc_noexec265` | PC 페이지 `max_protection`에 `VM_PROT_EXECUTE` 없음. 전부 0인 경우와 쓰레기 데이터인 경우 모두 포함 |
+| `pc_udf267` | PC 페이지가 읽기 가능하고 `*(volatile uint32_t *)PC` 상위 16비트가 0(ARM64 `UDF` 미정의 명령 공간)이면 `max`에 X가 남은 문자열 데이터 페이지 낙착도 포착 |
 | 0으로 채워진 스택 / RW 데이터 페이지 쓰레기 | 보조 현장 증거 |
 | `LR`이 UnityFramework R-X 페이지 | `LR-4` 증거의 신뢰성 보장 |
 | `LR-4` CPU 직독 | 체인 핸들러에서 `__TEXT(share=1/prot=5)`에 대한 `vm_read_overwrite`는 성공을 반환하지만 0을 채우므로 `*(volatile uint32_t *)(lr-4)` 사용 필수 |
@@ -54,11 +55,12 @@ R266에서 잘못된 분기 상한을 256에서 **4096**으로 올려 R261 명�
 
 `build_ios.sh`가 위 심볼을 모두 검증하며 하나라도 없으면 산출을 거부합니다.
 
-## Cecil IL 패치 (R266)
+## Cecil IL 패치 (R266 / R267)
 
 `tools/patch_trycast_classptr`가 빌드 시 `Il2CppInterop.Runtime.dll`에 멱등 IL 패치를 적용합니다:
 
 - `Il2CppObjectBase.TryCast<T>()` 및 `UnboxUnsafe<T>()`에서 `Il2CppClassPointerStore<T>.NativeClassPtr == 0`이면 `GetNativeClassPointer(typeof(T))`로 폴백하고 클래스 포인터를 기록합니다.
+- `TryCast<T>()` / `Cast<T>()` / `UnboxUnsafe<T>()` 진입부에 `this == null → default(T)` 가드를 추가해 `UnityAction`2.op_Addition`이 null 대리자에 `Cast`를 호출할 때 발생하는 NRE를 수정합니다(PC 의미와 동일).
 - 정상 경로는 `brtrue`로 원래 진입점에 바로 분기해 추가 비용이 없습니다.
 - IL 스택 자체 검사를 포함하며 `dotnet` / `BEPINEX_CORE_DIR` / 도구가 없으면 빌드가 산출을 거부합니다.
 

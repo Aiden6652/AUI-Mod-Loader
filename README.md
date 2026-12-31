@@ -1,6 +1,6 @@
 # Ice star
 
-> **当前版本：R266（2026-12-31，开发中，无发布候选）**
+> **当前版本：R267（2026-12-31，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
 > 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
@@ -26,6 +26,7 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 | R263 / R264 | 发现链式信号处理中 `vm_read_overwrite` 读 UnityFramework `__TEXT` 返回成功却填 0，改为无条件 CPU 直读 `*(volatile uint32_t *)(lr-4)` |
 | R265 | 坏跳转判据扩到「PC 页永久无 X」；真机 `PatchAll seq=339 ok=330`、`Chainloader startup complete`、13 次取指 fault 全自愈、256 次坏跳转重定向成功但打满 256 上限 |
 | R266 | 坏跳转上限 256 → 4096；新增 Cecil 补丁工具，给 `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` 在 `NativeClassPtr == 0` 时回退 `GetNativeClassPointer(typeof(T))` 并回写 |
+| R267 | 真机 283 次坏跳转重定向未打满上限；修 `UnityAction`2.op_Addition` 的 null `this` NRE（`TryCast` / `Cast` / `UnboxUnsafe` 加 `this==null → default(T)` 守卫）；坏跳转判据新增 PC 落 UDF 数据页 |
 
 **诊断结论**：日志中的取指 fault 与坏跳转都是可自愈的运行时异常，没有 jetsam、没有 `SIGKILL`，**不是 OOM**。当前仍未达到发布标准，CI 产物仅供调试。
 
@@ -35,8 +36,8 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 - **IL2CPP 桥接**：运行时解析 `libil2cpp` / UnityFramework 符号，获取类指针、方法指针与元数据
 - **Hook**：Dobby inline hook；`R60/R61/R96b` 把 `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy` 通过 shim 并入主 dylib，避免上游 `DobbyDestroy` 写回签名代码页
 - **W^X 与自写**：整页匿名化 + 线程冻结 + `MAP_JIT` 翻转，配合 `vm_protect` / `sys_icache_invalidate`，在 iOS 的 W^X 限制内完成代码页改写
-- **坏跳转重定向**：`SIGSEGV` / `SIGBUS` 链式处理器按 `x16/x17 == PC`、栈/PC 页全 0、PC 页 `max` 无 X、CPU 直读 `LR-4` 解 `bl`/`blr` 等特征识别 AOT 坏跳转，把 PC 修正到真实目标，上限 4096
-- **Cecil IL 补丁**：构建期对 `Il2CppInterop.Runtime.dll` 打幂等 IL 补丁，修 `NativeClassPtr` 为 0 的代理类解析
+- **坏跳转重定向**：`SIGSEGV` / `SIGBUS` 链式处理器按 `x16/x17 == PC`、栈/PC 页全 0、PC 页 `max` 无 X、PC 处 ARM64 UDF 指令、CPU 直读 `LR-4` 解 `bl`/`blr` 等特征识别 AOT 坏跳转，把 PC 修正到真实目标，上限 4096
+- **Cecil IL 补丁**：构建期对 `Il2CppInterop.Runtime.dll` 打幂等 IL 补丁，修 `NativeClassPtr` 为 0 的代理类解析与 null `this` 的 `Cast`/`TryCast` 调用
 
 ## 联机
 

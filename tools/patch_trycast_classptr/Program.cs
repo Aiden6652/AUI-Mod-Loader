@@ -1,3 +1,29 @@
+// [R267] R266 真机 BUILD=fe452ad31957 收口：UnityAction`2.op_Addition 的 null this NRE
+//
+// 真机铁证：
+//   [Error  : BepInEx] Error loading [NebulaLoader 1.0.0]:
+//     System.NullReferenceException: Object reference not set to an instance of an object.
+//       at Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase.get_Pointer()
+//       at Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase.TryCast[UnityAction`2]()
+//       at Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase.Cast[UnityAction`2]()
+//       at UnityEngine.Events.UnityAction`2.op_Addition(...)
+//       at Nebula.NebulaPlugin.LoadInternal(Boolean android)
+//
+// 根因：SceneManager.sceneLoaded 首次订阅时 C# 侧传入 null UnityAction`2，
+//   interop 生成的 op_Addition 仍对 null 实例调用 Cast<T>()/TryCast<T>()；
+//   TryCast<T>() 内 this==null → get_Pointer() 读 ldfld myGcHandle 即 NRE。
+//   PC 端 Il2CppObjectBaseToPtr(null) 返回 IntPtr.Zero，UnityAction.op_Addition
+//   原生语义支持 null 操作数（等价于返回另一操作数），故 null this 应返回 default(T)=null。
+//
+// 修法：在 TryCast<T>/Cast<T>/UnboxUnsafe<T> 入口统一加幂等守卫：
+//     ldarg.0
+//     brtrue L_after        (非 null：原入口/R266 前缀原样执行)
+//     ldloca.s vNull
+//     initobj !!T
+//     ldloc.s vNull
+//     ret                   (null this：返回 default(T)，不抛异常)
+//   与 R266 的 NativeClassPtr=0 回退正交叠加；内置幂等 + IL 栈深度自检。
+//
 // [R266] R265 真机 BUILD=5539fd13 收口：ConvertDelegate<UnityAction`2> 的最后一处托管异常
 //
 // 真机铁证：
@@ -39,7 +65,7 @@ using Mono.Cecil.Cil;
 
 class PatchR266
 {
-    static readonly string TAG = "[R266]";
+    static readonly string TAG = "[R267]";
 
     static int Main(string[] args)
     {
@@ -81,7 +107,7 @@ class PatchR266
         var mGetTypeFromHandle = mod.ImportReference(typeof(Type).GetMethod("GetTypeFromHandle",
             new[] { typeof(System.RuntimeTypeHandle) }));
 
-        string[] targets = { "TryCast", "UnboxUnsafe" };
+        string[] targets = { "TryCast", "Cast", "UnboxUnsafe" };
         int patched = 0;
         foreach (var name in targets)
         {
@@ -95,47 +121,83 @@ class PatchR266
                 asm.Dispose(); return 1;
             }
 
-            // 幂等：入口若已含 GetNativeClassPointer 调用则跳过
-            bool already = false;
-            for (int i = 0; i < Math.Min(12, method.Body.Instructions.Count); i++)
+            // [R266] 幂等：入口若已含 GetNativeClassPointer 调用则跳过（仅 TryCast/UnboxUnsafe）
+            if (name != "Cast")
             {
-                var ins = method.Body.Instructions[i];
-                if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference mr &&
-                    mr.Name == "GetNativeClassPointer") { already = true; break; }
+                bool already = false;
+                for (int i = 0; i < Math.Min(12, method.Body.Instructions.Count); i++)
+                {
+                    var ins = method.Body.Instructions[i];
+                    if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference mr &&
+                        mr.Name == "GetNativeClassPointer") { already = true; break; }
+                }
+                if (already)
+                    Console.WriteLine(TAG + " " + name + "<T> R266 NativeClassPtr 回退已注入");
             }
-            if (already)
+
+            // [R267] 幂等：入口若已含 null this 守卫（ldarg.0 + brtrue）则跳过
+            bool hasNullGuard = method.Body.Instructions.Count >= 2 &&
+                method.Body.Instructions[0].OpCode == OpCodes.Ldarg_0 &&
+                (method.Body.Instructions[1].OpCode == OpCodes.Brtrue ||
+                 method.Body.Instructions[1].OpCode == OpCodes.Brtrue_S);
+            if (hasNullGuard)
             {
-                Console.WriteLine(TAG + " " + name + "<T> 已注入，跳过");
+                Console.WriteLine(TAG + " " + name + "<T> R267 null this 守卫已注入，跳过");
                 continue;
             }
 
             var gp = method.GenericParameters[0];
+            var vNull = new VariableDefinition(gp);
+            method.Body.Variables.Add(vNull);
             var cpsInst = new GenericInstanceType(cpsOpen);
             cpsInst.GenericArguments.Add(gp);
             var fldNcp = new FieldReference("NativeClassPtr", tIntPtr, cpsInst);
 
             var il = method.Body.GetILProcessor();
             var orig = method.Body.Instructions[0];
-            var lOrig = il.Create(OpCodes.Ldsfld, fldNcp); // 占位，目标直接指向 orig
-            var prefix = new List<Instruction>
-            {
-                il.Create(OpCodes.Ldsfld, fldNcp),
-                il.Create(OpCodes.Brtrue, orig),
-                il.Create(OpCodes.Ldtoken, gp),
-                il.Create(OpCodes.Call, mGetTypeFromHandle),
-                il.Create(OpCodes.Call, mGetNcp),
-                il.Create(OpCodes.Stsfld, fldNcp),
-            };
-            foreach (var ins in prefix) il.InsertBefore(orig, ins);
 
-            try { VerifyPrelude(method, prefix.Count); }
+            /* [R267] null this 守卫：ldarg.0; brtrue orig; initobj T; ldloc v; ret
+               必须插在最外层（R266 前缀之前），避免 null this 时触发 GetNativeClassPointer。 */
+            var guard = new List<Instruction>
+            {
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Brtrue, orig),
+                il.Create(OpCodes.Ldloca, vNull),
+                il.Create(OpCodes.Initobj, gp),
+                il.Create(OpCodes.Ldloc, vNull),
+                il.Create(OpCodes.Ret),
+            };
+            foreach (var ins in guard) il.InsertBefore(orig, ins);
+            try { VerifyNullGuard(method); }
             catch (Exception e)
             {
-                Console.Error.WriteLine(TAG + " " + name + "<T> IL 前缀栈校验失败: " + e.Message);
+                Console.Error.WriteLine(TAG + " " + name + "<T> R267 null this 守卫栈校验失败: " + e.Message);
                 asm.Dispose(); return 1;
             }
+
+            string log = TAG + " " + name + "<T> 已注入 R267 null this -> default(T) 守卫";
+            if (name != "Cast")
+            {
+                var prefix = new List<Instruction>
+                {
+                    il.Create(OpCodes.Ldsfld, fldNcp),
+                    il.Create(OpCodes.Brtrue, orig),
+                    il.Create(OpCodes.Ldtoken, gp),
+                    il.Create(OpCodes.Call, mGetTypeFromHandle),
+                    il.Create(OpCodes.Call, mGetNcp),
+                    il.Create(OpCodes.Stsfld, fldNcp),
+                };
+                foreach (var ins in prefix) il.InsertBefore(orig, ins);
+                try { VerifyPrelude(method, guard.Count, prefix.Count); }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine(TAG + " " + name + "<T> R266 IL 前缀栈校验失败: " + e.Message);
+                    asm.Dispose(); return 1;
+                }
+                log += " + NativeClassPtr=0 回退 GetNativeClassPointer(typeof(T))";
+            }
             patched++;
-            Console.WriteLine(TAG + " " + name + "<T> 已注入 NativeClassPtr=0 回退 GetNativeClassPointer(typeof(T))");
+            Console.WriteLine(log);
         }
 
         if (patched > 0)
@@ -158,20 +220,38 @@ class PatchR266
         return null;
     }
 
+    // [R267] 校验 null this 守卫 6 条 IL 与跳转目标
+    static void VerifyNullGuard(MethodDefinition m)
+    {
+        var ins = m.Body.Instructions;
+        if (ins.Count < 7) throw new Exception("守卫后指令数不足");
+        if (ins[0].OpCode != OpCodes.Ldarg_0 ||
+            ins[1].OpCode != OpCodes.Brtrue ||
+            ins[2].OpCode != OpCodes.Ldloca ||
+            ins[3].OpCode != OpCodes.Initobj ||
+            ins[4].OpCode != OpCodes.Ldloc ||
+            ins[5].OpCode != OpCodes.Ret)
+            throw new Exception("null this 守卫 IL 序列不符");
+        if (ins[1].Operand != ins[6])
+            throw new Exception("brtrue 未指向原方法入口/下一前缀");
+    }
+
     // 只校验注入的入口前缀：入口栈深 0，prefix 结束后回到原入口栈深 0，
     // 原方法体一字不动，故无需全量 opcode 模拟器。
-    static void VerifyPrelude(MethodDefinition m, int count)
+    static void VerifyPrelude(MethodDefinition m, int offset, int count)
     {
         var ins = m.Body.Instructions;
         int d = 0;
-        for (int k = 0; k < count; k++)
+        for (int k = offset; k < offset + count; k++)
         {
             d += StackDelta(ins[k]);
             if (d < 0) throw new Exception("注入前缀负栈深 @ " + ins[k].OpCode);
         }
         if (d != 0) throw new Exception("注入前缀出口栈深=" + d + "（应 0，必须匹配原方法入口）");
-        if (ins[count].OpCode != OpCodes.Ldsfld)
+        if (ins[offset + count].OpCode != OpCodes.Ldsfld)
             throw new Exception("注入前缀后未落到原方法入口 ldsfld");
+        if (ins[offset + 1].Operand != ins[offset + count])
+            throw new Exception("R266 brtrue 未指向原方法入口");
     }
 
     // 简化栈校验：模拟所有控制流边，ret 时栈深必须为 1，入口为 0

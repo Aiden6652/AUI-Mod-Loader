@@ -1171,7 +1171,7 @@ else
   echo "   [R246] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
-# [R266] R265 真机 ConvertDelegate<UnityAction`2> ArgumentException 根治：
+# [R266/R267] ConvertDelegate ArgumentException + op_Addition null this NRE 根治：
 #   Il2CppObjectBase.TryCast<T>() 直接读 Il2CppClassPointerStore<T>.NativeClassPtr，
 #   为 0 就抛 "{T} is not an Il2Cpp reference type"。R197 SKIP 了 Il2CppSystem.Object
 #   cctor -> CPS<Il2CppSystem.Object>.NativeClassPtr 恒 0；R230 只修了
@@ -1182,12 +1182,12 @@ if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
   D266_PROJ="$ROOT/../../tools/patch_trycast_classptr/patch_trycast_classptr.csproj"
   if [ -f "$D266_PROJ" ]; then
-    echo "   [R266] TryCast<T>/UnboxUnsafe<T> 补齐 NativeClassPtr=0 直取回退（幂等）..."
+    echo "   [R267] TryCast/Cast/UnboxUnsafe 补齐 null this 守卫 + NativeClassPtr=0 直取回退（幂等）..."
     dotnet run --project "$D266_PROJ" -c Release -- \
       "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R266] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
+      { echo "   [R267] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
   else
-    echo "   [R266] ✗ 找不到 $D266_PROJ，拒绝产出" >&2; exit 1
+    echo "   [R267] ✗ 找不到 $D266_PROJ，拒绝产出" >&2; exit 1
   fi
 else
   echo "   [R266] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1

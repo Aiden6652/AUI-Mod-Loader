@@ -43,12 +43,12 @@ Host logs go to syslog and to log files under `Documents/` on the device. Key ma
 
 | Marker | Meaning |
 |---|---|
-| `[host][R266]` | Current host version banner |
+| `[host][R267]` | Current host version banner |
 | `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |
 | `Chainloader startup complete` | BepInEx chainloader finished |
 | `[R261] 取指fault` | W^X instruction-fetch fault, self-healed by page flip |
 | `[R260] 坏跳转重定向` / `[R264] LR-4直读` | Bad AOT branch redirected to the real target |
-| `[R266]` Cecil patch log | `TryCast` / `UnboxUnsafe` `NativeClassPtr` fallback active |
+| `[R267]` Cecil patch log | `TryCast` / `Cast` / `UnboxUnsafe` null-`this` guard + `NativeClassPtr` fallback active |
 
 Instruction-fetch faults and bad-branch log lines by themselves do not mean a crash. See [Logs and troubleshooting](docs/TROUBLESHOOTING.en.md).
 
