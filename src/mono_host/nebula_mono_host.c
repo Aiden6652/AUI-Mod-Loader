@@ -5761,6 +5761,19 @@ static void *boot_thread_impl(void *arg) {
              " this==null -> return default(T) 守卫(PC 端 null delegate 相加语义一致, 非绕过);"
              " ②坏跳转判据新增「PC 页可读且 PC 处高16位=0(UDF 未定义指令空间)」, 与 x17==PC +"
              " LR-4 解 BL + 目标 R-X 联合把关, 零误伤合法 AOT/JIT 代码页。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R268] ===== R267 真机 IL 回归根治：null this 守卫 brtrue 不得跳过 R266 NativeClassPtr 回退 =====\n"
+             " R267 真机 BUILD=e9ac1ddd325f(iPad16,3/iOS18.6): PatchAll seq=339 ok=330, Chainloader startup complete,"
+             " 但托管异常退回 R264 的 ArgumentException: Il2CppSystem.Object is not an Il2Cpp reference type"
+             " (TryCast[Object] <- Cast[Object] <- ConvertDelegate[UnityAction`2] <- op_Implicit <- LoadInternal),\n"
+             " 随后同一调用点 lr=0x117aaea2c / lr-4=0x94011ea4 / target=0x117af64b8 连续重定向 4096/4096 打满上限"
+             " (PC 每次 +0x790 扫过全 0 RW 匿名页, x16 恒定, 其余寄存器一字不差 = 异常传播连锁, 非新坏跳转类型)。\n"
+             " 根因(IL dump 铁证): R267 的 tools/patch_trycast_classptr 先插 guard(brtrue->orig) 后插 R266 prefix,"
+             " 于是 brtrue 落在 prefix 之后, 非 null this 直接跳过 NativeClassPtr=0 回退, TryCast[Object] 回归。"
+             " VerifyNullGuard 在插 prefix 前调用, 未覆盖最终 IL 布局, 本地/CI 误过。\n"
+             " 修法: 先插 R266 回退前缀(prefix brtrue->orig), 再插 null this 守卫(guard brtrue->prefix首条),"
+             " 并在最终 IL 布局上重跑 VerifyNullGuard + VerifyPrelude + 全量栈校验; 幂等路径同样落到前缀首条。"
+             " 原生坏跳转链不动(R267 pc_udf267 在本场未触发, pc_zero260 已覆盖全 0 页)。"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

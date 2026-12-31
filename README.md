@@ -1,6 +1,6 @@
 # Ice star
 
-> **当前版本：R267（2026-12-31，开发中，无发布候选）**
+> **当前版本：R268（2026-12-31，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
 > 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
@@ -27,6 +27,7 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 | R265 | 坏跳转判据扩到「PC 页永久无 X」；真机 `PatchAll seq=339 ok=330`、`Chainloader startup complete`、13 次取指 fault 全自愈、256 次坏跳转重定向成功但打满 256 上限 |
 | R266 | 坏跳转上限 256 → 4096；新增 Cecil 补丁工具，给 `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` 在 `NativeClassPtr == 0` 时回退 `GetNativeClassPointer(typeof(T))` 并回写 |
 | R267 | 真机 283 次坏跳转重定向未打满上限；修 `UnityAction`2.op_Addition` 的 null `this` NRE（`TryCast` / `Cast` / `UnboxUnsafe` 加 `this==null → default(T)` 守卫）；坏跳转判据新增 PC 落 UDF 数据页 |
+| R268 | 修 R267 IL 回归：null `this` 守卫的 `brtrue` 跳过 R266 `NativeClassPtr` 回退前缀导致 `TryCast[Object]` `ArgumentException` 重现；改为先插前缀再插守卫且 `brtrue` 落前缀首条，最终 IL 布局上重跑栈校验 |
 
 **诊断结论**：日志中的取指 fault 与坏跳转都是可自愈的运行时异常，没有 jetsam、没有 `SIGKILL`，**不是 OOM**。当前仍未达到发布标准，CI 产物仅供调试。
 

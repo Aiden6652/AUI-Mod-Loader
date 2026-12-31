@@ -1,6 +1,6 @@
 # Ice star
 
-> **Current version: R267 (2026-12-31, in development, no release candidate)**
+> **Current version: R268 (2026-12-31, in development, no release candidate)**
 > Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
 > No IPA rewriting, no mod DLL changes, no changes to PC native multiplayer.
 
@@ -27,6 +27,7 @@ Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
 | R265 | Expanded bad-branch criteria to "PC page permanently non-executable"; on device `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 13 instruction-fetch faults all self-healed, 256 bad-branch redirects succeeded but hit the 256 cap |
 | R266 | Raised bad-branch cap from 256 to 4096; added a Cecil tool to fall back `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` to `GetNativeClassPointer(typeof(T))` and write back when `NativeClassPtr == 0` |
 | R267 | On-device 283 bad-branch redirects without hitting the cap; fixed the null-`this` NRE in `UnityAction`2.op_Addition` (`TryCast` / `Cast` / `UnboxUnsafe` guard `this == null -> default(T)`); added PC-on-UDF data-page bad-branch detection |
+| R268 | Fixed the R267 IL regression: the null-`this` guard `brtrue` jumped past the R266 `NativeClassPtr` fallback prefix, restoring `TryCast[Object]` `ArgumentException`; prefix is now emitted before the guard and `brtrue` lands on the prefix entry, with stack verification on the final IL layout |
 
 **Diagnosis**: instruction-fetch faults and bad-branch redirects in the log are self-healing runtime exceptions. There is no jetsam and no `SIGKILL` — **this is not OOM**. There is still no release candidate; CI artifacts are for debugging only.
 

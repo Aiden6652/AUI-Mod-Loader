@@ -1,6 +1,6 @@
 # Ice star
 
-> **현재 버전: R267 (2026-12-31, 개발 중, 배포 후보 없음)**
+> **현재 버전: R268 (2026-12-31, 개발 중, 배포 후보 없음)**
 > iOS에서 단일 dylib를 주입해 AOT IL2CPP 게임에 BepInEx 6 관리형 체인과 HarmonyX 모드를 로드합니다.
 > IPA 수정 없음, 모드 DLL 수정 없음, PC 네이티브 멀티플레이 변경 없음.
 
@@ -27,6 +27,7 @@ Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호�
 | R265 | 판정을 「PC 페이지 영구 실행 불가」로 확장; 실기기 `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 명령어 인출 fault 13회 전부 자가 복구, 잘못된 분기 리디렉트 256회 성공하지만 256 상한 도달 |
 | R266 | 잘못된 분기 상한 256 → 4096; Cecil 도구 추가로 `NativeClassPtr == 0`일 때 `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>`가 `GetNativeClassPointer(typeof(T))`로 폴백하고 클래스 포인터를 기록 |
 | R267 | 실기기에서 상한에 걸리지 않고 잘못된 분기 283회 리디렉트; `UnityAction`2.op_Addition`의 null `this` NRE 수정(`TryCast` / `Cast` / `UnboxUnsafe`에 `this == null → default(T)` 가드); PC가 UDF 데이터 페이지에 떨어지는 판단 기준 추가 |
+| R268 | R267 IL 회귀 수정: null `this` 가드의 `brtrue`가 R266 `NativeClassPtr` 폴백 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException`이 재발; 프리픽스를 먼저 삽입하고 가드의 `brtrue`를 프리픽스 진입점으로 연결, 최종 IL 레이아웃에서 스택 검증 재실행 |
 
 **진단 결론**: 로그의 명령어 인출 fault와 잘못된 분기 리디렉트는 자가 복구되는 런타임 예외입니다. jetsam도 `SIGKILL`도 없으며 **OOM이 아닙니다**. 아직 배포 후보는 없고 CI 산출물은 디버깅용입니다.
 

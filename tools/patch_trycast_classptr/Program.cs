@@ -1,4 +1,4 @@
-// [R267] R266 真机 BUILD=fe452ad31957 收口：UnityAction`2.op_Addition 的 null this NRE
+// [R268] R267 真机 BUILD=e9ac1ddd325f 回归根治：null this 守卫的 brtrue 跳过了 R266 回退前缀
 //
 // 真机铁证：
 //   [Error  : BepInEx] Error loading [NebulaLoader 1.0.0]:
@@ -65,7 +65,7 @@ using Mono.Cecil.Cil;
 
 class PatchR266
 {
-    static readonly string TAG = "[R267]";
+    static readonly string TAG = "[R268]";
 
     static int Main(string[] args)
     {
@@ -156,26 +156,14 @@ class PatchR266
             var il = method.Body.GetILProcessor();
             var orig = method.Body.Instructions[0];
 
-            /* [R267] null this 守卫：ldarg.0; brtrue orig; initobj T; ldloc v; ret
-               必须插在最外层（R266 前缀之前），避免 null this 时触发 GetNativeClassPointer。 */
-            var guard = new List<Instruction>
-            {
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Brtrue, orig),
-                il.Create(OpCodes.Ldloca, vNull),
-                il.Create(OpCodes.Initobj, gp),
-                il.Create(OpCodes.Ldloc, vNull),
-                il.Create(OpCodes.Ret),
-            };
-            foreach (var ins in guard) il.InsertBefore(orig, ins);
-            try { VerifyNullGuard(method); }
-            catch (Exception e)
-            {
-                Console.Error.WriteLine(TAG + " " + name + "<T> R267 null this 守卫栈校验失败: " + e.Message);
-                asm.Dispose(); return 1;
-            }
-
-            string log = TAG + " " + name + "<T> 已注入 R267 null this -> default(T) 守卫";
+            /* [R268] 必须【先插 R266 回退前缀、再插 R267 null this 守卫】，
+               且 guard 的 brtrue 指向「插入 prefix 后的当前入口」（prefix 首条），
+               绝不能指向 orig：R267 先插 guard(brtrue->orig) 后插 prefix，
+               导致非 null this 直接跳过 R266 的 NativeClassPtr=0 回退，
+               真机 BUILD=e9ac1ddd 复现 TryCast[Object] ArgumentException 回归。
+               幂等场景（DLL 已含 R266 前缀）下当前入口同样是 R266 前缀首条，
+               统一取 method.Body.Instructions[0] 即同时覆盖两种情形。 */
+            string log = TAG + " " + name + "<T> 已注入 R268 null this -> default(T) 守卫";
             if (name != "Cast")
             {
                 var prefix = new List<Instruction>
@@ -188,7 +176,7 @@ class PatchR266
                     il.Create(OpCodes.Stsfld, fldNcp),
                 };
                 foreach (var ins in prefix) il.InsertBefore(orig, ins);
-                try { VerifyPrelude(method, guard.Count, prefix.Count); }
+                try { VerifyPrelude(method, 0, prefix.Count); }
                 catch (Exception e)
                 {
                     Console.Error.WriteLine(TAG + " " + name + "<T> R266 IL 前缀栈校验失败: " + e.Message);
@@ -196,6 +184,26 @@ class PatchR266
                 }
                 log += " + NativeClassPtr=0 回退 GetNativeClassPointer(typeof(T))";
             }
+
+            /* null this 守卫插在最外层，brtrue 落到 R266 前缀首条（非 orig） */
+            Instruction guardTarget = method.Body.Instructions[0];
+            var guard = new List<Instruction>
+            {
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Brtrue, guardTarget),
+                il.Create(OpCodes.Ldloca, vNull),
+                il.Create(OpCodes.Initobj, gp),
+                il.Create(OpCodes.Ldloc, vNull),
+                il.Create(OpCodes.Ret),
+            };
+            foreach (var ins in guard) il.InsertBefore(guardTarget, ins);
+            try { VerifyNullGuard(method); }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(TAG + " " + name + "<T> R268 null this 守卫栈校验失败: " + e.Message);
+                asm.Dispose(); return 1;
+            }
+
             patched++;
             Console.WriteLine(log);
         }
@@ -220,7 +228,7 @@ class PatchR266
         return null;
     }
 
-    // [R267] 校验 null this 守卫 6 条 IL 与跳转目标
+    // [R268] 校验 null this 守卫 6 条 IL 与跳转目标（必须落到 R266 前缀首条，不得跳过）
     static void VerifyNullGuard(MethodDefinition m)
     {
         var ins = m.Body.Instructions;

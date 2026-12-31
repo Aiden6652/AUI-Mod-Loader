@@ -28,7 +28,7 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **`MAP_JIT` flipping**: segments switch between `vm_protect`, `prot=0x3 max=0x7 share=0`, and other states using a window page to reduce concurrency races.
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
-## Bad-branch redirect (R260 – R267)
+## Bad-branch redirect (R260 – R268)
 
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
@@ -55,12 +55,13 @@ R266 raised the bad-branch cap from 256 to **4096**, matching the R261 instructi
 
 `build_ios.sh` checks every symbol above and refuses to produce an artifact if any is missing.
 
-## Cecil IL patch (R266 / R267)
+## Cecil IL patch (R266 – R268)
 
 `tools/patch_trycast_classptr` applies an idempotent build-time IL patch to `Il2CppInterop.Runtime.dll`:
 
 - In `Il2CppObjectBase.TryCast<T>()` and `UnboxUnsafe<T>()`, when `Il2CppClassPointerStore<T>.NativeClassPtr == 0`, fall back to `GetNativeClassPointer(typeof(T))` and write back the class pointer.
 - All three of `TryCast<T>()` / `Cast<T>()` / `UnboxUnsafe<T>()` guard `this == null -> return default(T)` at entry, fixing the NRE when `UnityAction`2.op_Addition` calls `Cast` on a null delegate; matches PC semantics for null operands.
+- **R268 injection order**: the R266 prefix must be inserted before the null-`this` guard, with the guard `brtrue` targeting the prefix entry (not `orig`); otherwise non-null `this` skips the `NativeClassPtr` fallback, which caused the R267 `TryCast[Object]` `ArgumentException` regression. Verification runs on the final IL layout.
 - The normal path branches directly to the original entry via `brtrue` with zero extra cost.
 - The patch includes IL stack self-checks; the build refuses to output if `dotnet`, `BEPINEX_CORE_DIR`, or the tooling is missing.
 
