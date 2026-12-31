@@ -67,3 +67,9 @@ src/mono_host_mono/
 # [R92] 构建期由 build_ios.sh 生成的构建标签头（含 git sha + 日期），不入库
 src/mono_host/nebula_build_tag.h
 src/mono_host/out-ios/
+
+# iceinex 分支：iceInEx 全链必需的 vendored DLL / 构建脚本（不被全局 *.dll 忽略）
+!chain/Il2CppInterop/Il2CppInterop.Runtime/Libs/Il2Cppmscorlib.dll
+!chain/MonoMod/MonoMod.UnitTest/lib/0Harmony.dll
+!upstream/BepInEx/Runtimes/Unity/BepInEx.Unity.IL2CPP/lib/*.dll
+!upstream/BepInEx/build/
