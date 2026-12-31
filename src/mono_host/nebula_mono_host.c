@@ -2681,7 +2681,7 @@ static struct sigaction g_r158_old_bus;
 static int g_r158_chain_installed = 0;
 /* [R251] host 取指 fault 读 mono 侧窗口状态：weak 引用，同 dylib 内静态链直接解析；
    桌面 CI 不链 mono 静态库时为 NULL，自动退回 R249 策略，零链接依赖。 */
-extern int nebula_mono_wx_window_open(void) __attribute__((weak));
+extern int nebula_mono_wx_window_open(void) __attribute__((weak_import));
 
 /* [R220] SIGBUS 页级自愈按页节流表：同一页短时间内自愈过多判定为乒乓，放弃。
    demand-zero，signal handler 内用 __sync 原语访问。 */
@@ -3278,9 +3278,9 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 #ifdef __arm64__
                 if (ucv) {
                     pc255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__pc;
-                    lr255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__lr;
-                    x16255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__x[16];
-                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__x[17];
+                    lr255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
+                    x16255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[16];
+                    x17255 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
                 }
 #endif
                 if (r253_rescues < 4096 && pc255 &&
