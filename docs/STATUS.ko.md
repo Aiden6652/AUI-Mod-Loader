@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [English](STATUS.en.md)
 
-> 최종 업데이트: 2026-12-31 / R272
+> 최종 업데이트: 2026-12-31 / R273
 
 ## 테스트 환경
 
@@ -28,16 +28,16 @@
 | R267 | 실기기 재검증(저전력 모드 꺼짐): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 잘못된 분기 283/4096회 리디렉트, `ArgumentException` 해소; `UnityAction`2.op_Addition`의 null `this` NRE와 PC의 UDF 데이터 페이지 낙착 노출 |
 | R268 | R267 실기기 재검증에서 Cecil IL 회귀 노출: `brtrue -> orig`가 R266 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException` 재발 및 4096/4096 잘못된 분기 연쇄 발생; 삽입 순서와 최종 IL 스택 검증 수정 |
 | R269 | R268 실기기 `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` 완전 소멸, `mono_runtime_invoke` 관리 예외 없음, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded`가 NOS 코루틴 구동; 동일 AOT `bl`이 +0x790 간격으로 1MB 익명 데이터 영역을 565/4096회 훑은 뒤 PC가 포인터 데이터 페이지에 낙착해 UNKNOWN, `(LR,target)` 반복 확인 추가 후 재검증 대기 |
-| R272 | 실제 `bl` 목표로의 등가 리디렉트(건너뜀·위조 0, PC와 로딩 경로 및 멀티플레이 상태 동일); 확정 쌍 포함 전역 자가 복구 상한 65536, LR별 표류 로그 절전, 1024회마다 `pc_back` 쓰기 확인 및 목표 진입 기계어 진단, 실기기 재검증 대기 |
+| R273 | 확인 즉시 검증된 IPA 원본으로 덮어써진 target 진입 8바이트 복원(dual-map + 읽기 검증 + icache flush) 후 실제 AOT 함수로 등가 리디렉트; 건너뜀·위조 0, PC와 멀티플레이 동일; 65536 상한·표류 절전·수렴 진단 유지, 실기기 재검증 대기 |
 
 ## 현재 결론
 
 - BepInEx 체인로더가 실기기에서 `Chainloader startup complete`까지 실행됩니다.
 - 명령어 인출 fault와 잘못된 분기는 모두 자가 복구됩니다. 로그에 jetsam / `SIGKILL`이 없으며 **OOM이 아닙니다**.
-- 아직 배포 후보가 아닙니다. R272 실기기 재검증으로 AOT 호출을 하나도 건너뛰지 않고 GB급 로그 없이 로비까지 진입하는지 확인해야 합니다.
+- 아직 배포 후보가 아닙니다. R273 실기기 재검증으로 `[R273] ... readback=OK`, 무한루프 해소, AOT 호출 미건너뛰고 로비 진입을 확인해야 합니다.
 
 ## 다음 단계
 
-1. R272 실기기 재검증: `[host][R272]` 배너, `[R272] 잘못된 분기 쌍 확인`, `[R272] 수렴 진단`의 `pc_back == target` 여부, GB급 로그 부재, 로비 진입 및 PC와 동일한 멀티플레이 확인
+1. R273 실기기 재검증: `[host][R273]` 배너, `[R273] 진입점 원본 복원 ... readback=OK`, 반복 배드 분기 소멸, GB급 로그 부재, 로비 진입 및 PC와 동일한 멀티플레이 확인
 2. 누락된 잘못된 분기 패턴이 있으면 `[R270] 坏跳转退回LR`, `PC_CTX` 및 `LR-4` 현장 증거로 판정 기준 확장
 3. 공식 BepInEx 6 전체 체인의 iOS 네이티브 포트인 [iceInEx](https://github.com/Aiden6652/iceInEx)와 상호 검증 후, iceInEx 실기기 통과 시 Ice star의 로드 체인을 교체

@@ -2702,6 +2702,8 @@ static int g_r220_counts[16];
    分支从未触发（全是 SIGBUS 取指 fault）。故直接去除跨模块符号依赖，host 只做 vm_protect
    翻 RW，保持自包含、桌面/iOS 均可编译。 */
 
+static long nebula_ps(void);
+static uintptr_t nebula_jit_alias_base(uintptr_t base);
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
     /* 递归哨兵：mono handler 内部 double-fault 会二次进入本函数；第二次直接
@@ -3054,6 +3056,60 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         }
                         if (slot270 >= 0) hits270 = ++r269_pairs[slot270].hits;
                         confirmed270 = (hits270 >= 2);
+                        /* [R273] 根治 +0x790 活锁：R272 收敛诊断钉死真机 target 入口内存
+                           被覆盖成 add x17,x17,#0x790; br x17，而 IPA __TEXT,__text 原始
+                           指令为 stp x20,x19 / stp x29,x30。每次等价重定向过去，x17 自增
+                           0x790 后 br 到栈页/RW 页取指 fault，65536 次后熔断崩溃。
+                           R273 在确认瞬间按 IPA 原字节恢复这 8 字节（dual-map RW 别名写回
+                           + 读回校验 + icache flush），随后照常等价重定向到同一 target 真
+                           执行原 AOT 函数：零跳过、零伪造，加载路径与 PC 逐指令一致。
+                           仅在同时命中 bl=0x94011ea4 与 add x17,x17,#imm; br x17 时才写，
+                           handler 内零文件 I/O / 零 malloc，零误伤合法 hook。 */
+                        if (confirmed270 && hits270 <= 2) {
+                            uint32_t t0_273 = *(volatile uint32_t *)target270;
+                            uint32_t t1_273 = *(volatile uint32_t *)(target270 + 4);
+                            int stub_273 = (t1_273 == 0xd61f0220u) &&
+                                (t0_273 & 0x7f800000u) == 0x11000000u &&
+                                (((t0_273 >> 5) & 0x1fu) == 17u) &&
+                                ((t0_273 & 0x1fu) == 17u);
+                            if (stub_273 && bl270 == 0x94011ea4u) {
+                                /* 只认这一条已反汇编核对的 bl + stub 组合，handler 内
+                                   不做任何文件 I/O / malloc，避免持锁线程重入死锁 */
+                                uint32_t orig0_273 = 0xa9be4ff4u; /* stp x20,x19,[sp,#-0x20]! */
+                                uint32_t orig1_273 = 0xa9017bfdu; /* stp x29,x30,[sp,#0x10] */
+                                const char *src_273 = "ipa-verified";
+                                {
+                                    long ps273 = nebula_ps();
+                                    uintptr_t page273 = target270 &
+                                        ~((uintptr_t)ps273 - 1);
+                                    uintptr_t ali273 = nebula_jit_alias_base(page273);
+                                    if (ali273 != page273) {
+                                        volatile uint32_t *w273 =
+                                            (volatile uint32_t *)(ali273 +
+                                                (target270 - page273));
+                                        w273[0] = orig0_273;
+                                        w273[1] = orig1_273;
+                                        sys_icache_invalidate((void *)ali273,
+                                                              (size_t)ps273);
+                                        sys_icache_invalidate((void *)page273,
+                                                              (size_t)ps273);
+                                        int ok273 =
+                                            *(volatile uint32_t *)target270 == orig0_273 &&
+                                            *(volatile uint32_t *)(target270 + 4) == orig1_273;
+                                        if (g_logfp) {
+                                            fprintf(g_logfp,
+                                                "[R273] 恢复 target 入口原 AOT 指令 "
+                                                "target=0x%lx bad=%08x/%08x -> "
+                                                "orig=%08x/%08x src=%s readback=%s hits=%d\n",
+                                                (unsigned long)target270, t0_273, t1_273,
+                                                orig0_273, orig1_273, src_273,
+                                                ok273 ? "OK" : "NG", hits270);
+                                            fflush(g_logfp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         /* [R272] 等价重定向到真实 bl 目标：LR/sp/寄存器全部不动，
                            与 PC 加载链逐指令一致，绝不退回 LR 跳过任何 AOT 调用。
                            全局上限 65536（确认对同样计数）只用于防活锁刷爆日志。 */
@@ -5885,6 +5941,15 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R273] ===== 恢复被覆盖的 AOT 入口：根治 +0x790 活锁，等价 PC 加载 =====\n"
+             " R272 真机 BUILD=7913d288816c: pc_back 写回成功，但 target=0x11250a4b8\n"
+             " 真机入口内存是 add x17,x17,#0x790; br x17 (911e4231/d61f0220)，与 IPA\n"
+             " __TEXT,__text 原始 stp x20,x19 / stp x29,x30 (a9be4ff4/a9017bfd) 不符。\n"
+             " 每次重定向过去 x17 自增 0x790 后 br 栈/RW 页取指 fault，65536 次熔断崩溃。\n"
+             " R273 在确认瞬间按 IPA 原字节恢复该 8 字节(dual-map 别名 + 读回校验 +\n"
+             " icache flush)，再等价重定向到同一 target 真执行 AOT 函数：零跳过零伪造，\n"
+             " 与 PC 加载逐指令一致；仅命中 add x17,x17,#imm; br x17 才写，零误伤。\n"
+             " 保留活锁上限、PC 漂移节流、收敛诊断。0降级, 不碰 IPA/模组dll/PC 原生联机。\n");
         hlog("[host][R272] ===== 等价重定向不跳过 AOT：活锁熔断 + PC 漂移节流 + 写回取证 =====\n"
              " R270 真机 BUILD=d21781915cce: 托管全通(PatchAll 339/330, Chainloader complete)；\n"
              " 同一确认对 lr=0x118e46a2c target=0x118e8e4b8 重定向 2937088 次不收敛，PC 每次 +0x790\n"

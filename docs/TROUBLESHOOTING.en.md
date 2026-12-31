@@ -15,7 +15,7 @@
 | `Chainloader startup complete` | BepInEx chainloader finished | Normal |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | Instruction fetch on a non-executable W^X page | Self-healed by page flip; low counts are normal |
 | `[R270] 坏跳转重定向 kind=bl-target` | PC corrected to the real AOT target | Normal |
-| `[R272] 收敛诊断` | Equivalent redirect without skipping AOT; verify `pc_back == target` and no GB-scale host log | If unequal, PC write-back did not take effect |
+| `[R273] restore target AOT entry` | Overwritten entry restored from IPA original bytes; `readback=OK` required, then the AOT function executes and the livelock disappears | `readback=NG` means dual-map alias write-back failed |
 | `[R262] 退回LR取证` | Redirect conditions not met, fell back to LR | Inspect `lr-4` and PC page protection |
 | `[R264] LR-4直读 cpu=... vm_kr=... vm=...` | CPU read of `LR-4` decoded BL | `cpu` differing from `vm` means `vm_read` filled zeros, the exact issue R264 fixes |
 | `[R266]` Cecil patch log | `NativeClassPtr` fallback active | Normal |
