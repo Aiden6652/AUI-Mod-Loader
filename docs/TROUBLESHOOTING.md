@@ -10,7 +10,8 @@
 
 | 标记 | 含义 | 处理 |
 |---|---|---|
-| `[host][R277]` | 宿主版本 banner | 确认测的是当前包 |
+| `[host][R278]` | 宿主版本 banner | 确认测的是当前包 |
+| `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
 | `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | W^X 页无 X 导致取指异常 | 由页翻转自愈，数量少属正常 |
