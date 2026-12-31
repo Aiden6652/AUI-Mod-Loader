@@ -31,6 +31,7 @@
 #if defined(__APPLE__)
 
 #import <UIKit/UIKit.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
 #include <dispatch/dispatch.h>
 #include <stdio.h>
@@ -50,6 +51,53 @@ static dispatch_source_t g_boot_timer     = NULL;
 static dispatch_source_t g_boot_keepalive = NULL;
 static double g_boot_shown_at = 0.0;         /* gettimeofday 秒，首次显示时刻 */
 static int    g_boot_min_ms   = 5000;        /* [R73] 强制最短展示时长 5s（原 R60 = 3000） */
+
+/* [R279] 只读主队列 / vsync 探针：R278 真机 318 轮 x1s 高频脉冲铁证
+   t0(Unity 主线程) 95% 时间停在同一 mach_msg2_trap(pc=0x1f28cdce4, lr=0x1f28d139c)，
+   unique_pc 仅 2~12 且全为单次零散唤醒 → Unity 主循环彻底停帧（非 NOS 协程慢、非尺寸出屏）。
+   停帧恰好紧接 boot_do_hide()：它会 boot_stop_keepalive() 停掉唯一的 100ms 主队列周期源。
+   R279 两项零行为改变观测/兜底：
+     ① 品牌页淡出后不再停掉 100ms 主队列心跳（只打点，不调用任何 Unity/il2cpp API），
+        验证「主队列失去周期事件源 → iOS Unity display link 不再唤醒」这一假设；
+     ② 装一条独立 CADisplayLink 只读探针，每 5s 报 ticks 与当前 CFRunLoop mode，
+        区分「iOS vsync 没到主线程」与「vsync 正常但 Unity 帧回调没挂上」。
+   不删不改品牌页实体与署名（硬红线），不 touch Unity 任何对象，零跳过零伪造。 */
+static volatile int        g_r279_dl_ticks = 0;
+static CADisplayLink      *g_r279_dl       = nil;
+static int                 g_r279_probe_installed = 0;
+
+@interface R279VsyncProbe : NSObject
+- (void)tick:(CADisplayLink *)dl;
+@end
+@implementation R279VsyncProbe
+- (void)tick:(CADisplayLink *)dl { (void)dl; g_r279_dl_ticks++; }
+@end
+
+static void r279_install_probe(void)
+{
+    if (g_r279_probe_installed) return;
+    g_r279_probe_installed = 1;
+    @try {
+        R279VsyncProbe *probe = [[R279VsyncProbe alloc] init];
+        g_r279_dl = [CADisplayLink displayLinkWithTarget:probe selector:@selector(tick:)];
+        [g_r279_dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        printf("[R279] 只读 CADisplayLink 探针已挂到主 runloop（不触碰 Unity）\n");
+        fflush(stdout);
+    } @catch (NSException *e) {
+        printf("[R279] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
+        fflush(stdout);
+    }
+}
+
+static void r279_report_keepalive(int ticks)
+{
+    CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
+    char mbuf[128] = "?";
+    if (mode) { CFStringGetCString(mode, mbuf, sizeof(mbuf), kCFStringEncodingUTF8); CFRelease(mode); }
+    printf("[R279] 主队列心跳 ticks=%d dl_ticks=%d runloop_mode=%s boot_done=%d\n",
+           ticks, g_r279_dl_ticks, mbuf, g_boot_done);
+    fflush(stdout);
+}
 
 static double boot_now(void)
 {
@@ -108,7 +156,9 @@ static void boot_do_hide(void)
     g_boot_done = 1;
     g_boot_want = 0;
     boot_stop_timer();
-    boot_stop_keepalive();
+    /* [R279] 不再 boot_stop_keepalive()：保留 100ms 主队列心跳作为事件源兜底，
+       同时挂只读 CADisplayLink 探针观测 vsync 是否到达主线程。 */
+    r279_install_probe();
     /* [R98] 淡出衔接：品牌页 0.35s 淡出再移除，让底层 Innersloth 动画 / NOS
        加载动画无缝露出来。改的只是销毁时机与动画 —— 页面实体、黑底 UIView、
        @"Among Us iOS Mod Loader by Aiden" 署名文字在显示期间始终存在（硬红线）。 */
@@ -172,8 +222,15 @@ static void boot_start_keepalive(void)
     g_boot_keepalive = t;
     dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0),
                               100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+    __block int r279_ticks = 0;
     dispatch_source_set_event_handler(t, ^{
-        if (g_boot_done) { boot_do_hide(); return; }
+        r279_ticks++;
+        /* [R279] 品牌页淡出后心跳不销毁：纯打点保持主队列周期事件源，
+           每 50 次（5s）报一次 dl_ticks / runloop mode，零行为改变。 */
+        if (g_boot_done) {
+            if (r279_ticks % 50 == 0) r279_report_keepalive(r279_ticks);
+            return;
+        }
         if ((boot_now() - g_boot_shown_at) * 1000.0 >= (double)g_boot_min_ms)
             g_boot_min_ok = 1;
         /* [R98] 双闸门：最短展示时长满足 + NOS 就绪（PatchAll 完成）才淡出。
