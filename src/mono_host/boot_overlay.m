@@ -38,6 +38,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/time.h>
+#include <dlfcn.h>
 
 /* —— 全局状态（同一 dylib 内，宿主 .c 侧 extern 引用） —— */
 static UIView  *g_boot_label = nil;
@@ -56,15 +57,21 @@ static int    g_boot_min_ms   = 5000;        /* [R73] 强制最短展示时长 5
    t0(Unity 主线程) 95% 时间停在同一 mach_msg2_trap(pc=0x1f28cdce4, lr=0x1f28d139c)，
    unique_pc 仅 2~12 且全为单次零散唤醒 → Unity 主循环彻底停帧（非 NOS 协程慢、非尺寸出屏）。
    停帧恰好紧接 boot_do_hide()：它会 boot_stop_keepalive() 停掉唯一的 100ms 主队列周期源。
-   R279 两项零行为改变观测/兜底：
-     ① 品牌页淡出后不再停掉 100ms 主队列心跳（只打点，不调用任何 Unity/il2cpp API），
-        验证「主队列失去周期事件源 → iOS Unity display link 不再唤醒」这一假设；
-     ② 装一条独立 CADisplayLink 只读探针，每 5s 报 ticks 与当前 CFRunLoop mode，
-        区分「iOS vsync 没到主线程」与「vsync 正常但 Unity 帧回调没挂上」。
-   不删不改品牌页实体与署名（硬红线），不 touch Unity 任何对象，零跳过零伪造。 */
+   [R280] 在 R279 心跳 + vsync 探针基础上直接加条件自动修：
+     if (vsync 连续 2 轮未到主线程)  -> case=1：重建 CADisplayLink(Common+Default)、
+        idleTimerDisabled=YES、setNeedsLayout、UnityPause(0)、DidBecomeActive 通知；
+     else (vsync 正常到达)          -> case=2：UnityPause(0)、
+        UnitySetFrameRate(-1,-1)、DidBecomeActive 通知、CFRunLoopWakeUp，
+        让 UnityAppController 重挂 display link 恢复主循环。
+   全部官方原生 API，不跳过任何加载步骤、不伪造执行、不改 IPA/AOT/模组，
+   品牌页实体与署名原样保留（硬红线）。 */
 static volatile int        g_r279_dl_ticks = 0;
 static CADisplayLink      *g_r279_dl       = nil;
 static int                 g_r279_probe_installed = 0;
+static int                 g_r280_last_dl   = 0;
+static int                 g_r280_zero_rounds = 0;   /* vsync 连续缺席轮数 */
+static int                 g_r280_case1_fixes = 0;
+static int                 g_r280_case2_fixes = 0;
 
 @interface R279VsyncProbe : NSObject
 - (void)tick:(CADisplayLink *)dl;
@@ -73,30 +80,83 @@ static int                 g_r279_probe_installed = 0;
 - (void)tick:(CADisplayLink *)dl { (void)dl; g_r279_dl_ticks++; }
 @end
 
-static void r279_install_probe(void)
+/* [R280] 恢复 Unity 帧驱动：全部是 Unity / iOS 官方原生 API，零跳过零伪造。
+   UnityAppController 的 AddAppObservers 监听 UIApplicationDidBecomeActiveNotification，
+   收到后执行 applicationDidBecomeActive: -> UnityPause(false) + 重挂 display link。 */
+static void r280_wake_unity(const char *case_name)
 {
-    if (g_r279_probe_installed) return;
-    g_r279_probe_installed = 1;
+    typedef void (*unity_pause_fn)(int);
+    typedef void (*unity_set_framerate_fn)(float, int);
+    unity_pause_fn up = (unity_pause_fn)dlsym(RTLD_DEFAULT, "UnityPause");
+    if (up) { up(0); printf("[R280] %s: UnityPause(0) 已调用\n", case_name); }
+    unity_set_framerate_fn usf = (unity_set_framerate_fn)dlsym(RTLD_DEFAULT, "UnitySetFrameRate");
+    if (usf) { usf(-1.0f, -1); printf("[R280] %s: UnitySetFrameRate(-1,-1) 已调用\n", case_name); }
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification
+                                                        object:nil];
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+    printf("[R280] %s: UIApplicationDidBecomeActiveNotification 已投递 + CFRunLoopWakeUp\n", case_name);
+    fflush(stdout);
+}
+
+/* [R280] case=1：强制重建 CADisplayLink，挂 CommonModes + DefaultRunLoopMode */
+static void r279_install_probe(int force)
+{
+    if (g_r279_probe_installed && !force) return;
     @try {
-        R279VsyncProbe *probe = [[R279VsyncProbe alloc] init];
+        if (g_r279_dl) { [g_r279_dl invalidate]; g_r279_dl = nil; }
+        R279VsyncProbe *probe = [[R279VsyncProbe alloc] init];  /* 常驻，MRC 故意不释放 */
         g_r279_dl = [CADisplayLink displayLinkWithTarget:probe selector:@selector(tick:)];
-        [g_r279_dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-        printf("[R279] 只读 CADisplayLink 探针已挂到主 runloop（不触碰 Unity）\n");
+        NSRunLoop *rl = [NSRunLoop mainRunLoop];
+        [g_r279_dl addToRunLoop:rl forMode:NSRunLoopCommonModes];
+        [g_r279_dl addToRunLoop:rl forMode:NSDefaultRunLoopMode];
+        [g_r279_dl setPaused:NO];
+        g_r279_probe_installed = 1;
+        [UIApplication sharedApplication].idleTimerDisabled = YES;
+        printf("[R280] CADisplayLink 已%s挂到主 runloop(Common+Default)，idleTimerDisabled=YES\n",
+               force ? "重建" : "安装");
         fflush(stdout);
     } @catch (NSException *e) {
-        printf("[R279] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
+        printf("[R280] CADisplayLink 安装异常: %s\n", [[e reason] UTF8String]);
         fflush(stdout);
     }
 }
+
+static UIWindow *boot_find_window(void);
 
 static void r279_report_keepalive(int ticks)
 {
     CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
     char mbuf[128] = "?";
     if (mode) { CFStringGetCString(mode, mbuf, sizeof(mbuf), kCFStringEncodingUTF8); CFRelease(mode); }
-    printf("[R279] 主队列心跳 ticks=%d dl_ticks=%d runloop_mode=%s boot_done=%d\n",
-           ticks, g_r279_dl_ticks, mbuf, g_boot_done);
+    int dl = g_r279_dl_ticks;
+    int delta = dl - g_r280_last_dl;
+    g_r280_last_dl = dl;
+    printf("[R280] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s "
+           "boot_done=%d case1_fixes=%d case2_fixes=%d\n",
+           ticks, dl, delta, mbuf, g_boot_done, g_r280_case1_fixes, g_r280_case2_fixes);
     fflush(stdout);
+
+    /* ============ [R280] if 1 / if 2 直接修 ============ */
+    if (delta <= 0) {
+        /* 情况 1：iOS vsync 完全没到主线程 -> 重建 vsync 驱动 + 唤醒主 runloop */
+        g_r280_zero_rounds++;
+        if (g_r280_zero_rounds >= 2) {
+            g_r280_case1_fixes++;
+            printf("[R280] case=1: vsync 连续 %d 轮未到主线程，执行驱动恢复 #%d\n",
+                   g_r280_zero_rounds, g_r280_case1_fixes);
+            r279_install_probe(1);
+            [boot_find_window() setNeedsLayout];
+            r280_wake_unity("case=1");
+            g_r280_zero_rounds = 0;
+        }
+    } else {
+        /* 情况 2：vsync 正常到达主线程，但 Unity 帧回调没挂上 / Unity 处于 pause */
+        g_r280_zero_rounds = 0;
+        g_r280_case2_fixes++;
+        printf("[R280] case=2: vsync 已到主线程(+%d/5s)，执行 Unity 帧回调恢复 #%d\n",
+               delta, g_r280_case2_fixes);
+        r280_wake_unity("case=2");
+    }
 }
 
 static double boot_now(void)
@@ -158,7 +218,7 @@ static void boot_do_hide(void)
     boot_stop_timer();
     /* [R279] 不再 boot_stop_keepalive()：保留 100ms 主队列心跳作为事件源兜底，
        同时挂只读 CADisplayLink 探针观测 vsync 是否到达主线程。 */
-    r279_install_probe();
+    r279_install_probe(0);
     /* [R98] 淡出衔接：品牌页 0.35s 淡出再移除，让底层 Innersloth 动画 / NOS
        加载动画无缝露出来。改的只是销毁时机与动画 —— 页面实体、黑底 UIView、
        @"Among Us iOS Mod Loader by Aiden" 署名文字在显示期间始终存在（硬红线）。 */
