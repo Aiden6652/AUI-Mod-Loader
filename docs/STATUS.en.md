@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2027-01-01 / R276
+> Last updated: 2027-01-01 / R277
 
 ## Test environment
 
@@ -28,6 +28,7 @@
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
 | R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
 | R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
+| R277 | R276 on-device 20-byte restore `readback=OK`, bad-branch livelock gone, `PatchAll 339/330` + NOS `DebugTools` started, but all threads freeze in Mach trap waits; adds pure-mach grouped `(pc,lr,x16)` fp-chain deep sampling, no behavior change, pending on-device lock/port identification |
 | R276 | Uses R274's `pre4=0x9025f551=adrp x17` to restore `4B4` to `0x17ffce4b` (`b 0x1a81de0`), 20 bytes total with per-word readback, fixing the hang from R274 leaving the stub's first instruction unrestored; keeps the infinite sampler; zero skips/forgery, PC-consistent multiplayer; pending retest |
 | R275 | Fixes R274's hang sampler expiring after 60×0.5s=30s: loops forever dumping all threads' `pc/lr/sp/fp/x16/x17` and the target's current 16 bytes every 1s after restore, pinpointing the exact stopped instruction and any re-overwrite; zero skips/forgery, PC-consistent multiplayer; pending retest |
 | R274 | Restores the full 16-byte AOT entry from IPA `0x1a8e4b8` with per-word readback, fixing residual hook stub tails left by R273's 8-byte restore; after restore, a pure-mach background thread dumps all threads' `pc/lr/sp/x16/x17` every 2s to locate hangs; zero skips/forgery, PC-consistent multiplayer; retains 65536 cap, drift throttling and convergence diagnostics; pending retest |
@@ -36,10 +37,10 @@
 
 - The BepInEx chainloader runs on device up to `Chainloader startup complete`.
 - Instruction-fetch faults and bad branches all self-heal; no jetsam / `SIGKILL` in the logs — **not OOM**.
-- Still not a release candidate: R274 on-device `pre4=0x9025f551` (`adrp x17`) proves the 12-byte hook stub starts at `4B4`, which R274 left unrestored; R276 completes the 20-byte restore and keeps the infinite sampler, pending on-device lobby confirmation.
+- Still not a release candidate: R274 on-device `pre4=0x9025f551` (`adrp x17`) proves the 12-byte hook stub starts at `4B4`, which R274 left unrestored; R276 completes the 20-byte restore and keeps the infinite sampler, R276 on-device 20-byte restore succeeded and livelock gone; R277 grouped fp-stack sampling locates the post-restore global wait deadlock, pending retest.
 
 ## Next steps
 
-1. R276 on-device retest: confirm `[host][R276]` banner and `[R276] ... 20 字节 AOT 原指令 ... readback=OK` (`adrp17=1`); otherwise send `[R276] 卡死采样 alive` all-thread dump and the current 5 words from `target-4`; if it does not hang, confirm lobby entry, no GB-scale logs and PC-consistent multiplayer.
+1. R277 on-device retest: confirm `[R277] 分组` groups and t0 main-thread `fp#` path to identify the awaited lock/Mach port; if still frozen, send full `nebula_host.txt` and `nebula_trace.txt`.
 2. If uncovered bad-branch patterns remain, extend criteria using `[R270] 坏跳转退回LR`, `PC_CTX` and `LR-4` evidence.
 3. Cross-check with [iceInEx](https://github.com/Aiden6652/iceInEx), the native iOS port of the official full BepInEx 6 chain; once iceInEx passes on-device verification, replace Ice star's load chain with it.
