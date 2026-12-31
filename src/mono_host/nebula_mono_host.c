@@ -694,6 +694,46 @@ static volatile sig_atomic_t g_r275_round = 0;
 /* [R275] 卡死现场采样：纯 mach task_threads + thread_get_state，恢复后每 1s 打
    全线程 pc/lr/sp/fp/x16/x17 及 target 入口 16 字节当前值。不 attach mono、
    不取 dyld/malloc 锁、不调 dladdr，即使整机死锁也能落盘定位。 */
+/* [R277] 纯 mach 卡死现场深度采样：R276 真机实证 20 字节恢复成功
+   (target=0x...4b8 words=17ffce4b/a9be4ff4/a9017bfd/910043fd/aa0003f3
+    readback=OK)、坏跳转活锁已消失、PatchAll 339/330 + Chainloader complete +
+   NOS DebugTools/DataSaver 已启动；但随后 200 轮 x2s 全线程冻结在
+   x16=-47(mach_msg2_trap, t0 主线程) / -36(semaphore_wait_trap, 38 个 Unity 线程)
+   / -38(semaphore_timedwait_trap, 7 个 Unity 线程)。
+   现有采样只有 pc/lr/sp/fp/x16/x17，无法判定主线程在等哪把锁/哪个 Mach 端口。
+   R277 零行为改变，仅扩展采样：每轮给 t0(Unity 主线程)打 AAPCS64 fp 链 14 帧 +
+   栈顶 8 字；按 (pc,lr,x16) 分组，每组代表线程打 6 帧 fp 链 + 栈顶 4 字；
+   每 5 轮打一次全线程明细。全部走 vm_read_overwrite/mach，不 attach mono、
+   不取 dyld/malloc 锁、不调 dladdr，整机死锁时依然安全落盘。 */
+static void neb_r277_print_stack(const char *tag, unsigned tid,
+                                 const arm_thread_state64_t *st, int maxlev)
+{
+    uintptr_t sp = (uintptr_t)st->__sp;
+    uintptr_t curfp = (uintptr_t)st->__x[29];
+    for (int lev = 0; lev < maxlev && curfp >= sp && curfp < sp + 0x8000; lev++) {
+        uintptr_t pair[2] = {0, 0};
+        vm_size_t outp = 0;
+        if (vm_read_overwrite(mach_task_self(), (vm_address_t)curfp, sizeof(pair),
+                              (vm_address_t)pair, &outp) != KERN_SUCCESS ||
+            outp != sizeof(pair)) break;
+        fprintf(g_logfp, "[R277] %s t%u fp#%d @0x%lx -> prevfp=0x%lx lr=0x%lx\n",
+                tag, tid, lev, (unsigned long)curfp,
+                (unsigned long)pair[0], (unsigned long)pair[1]);
+        if (!pair[0] || pair[0] <= curfp) break;
+        curfp = pair[0];
+    }
+    uint64_t stk[8] = {0};
+    vm_size_t outs = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)sp, sizeof(stk),
+                          (vm_address_t)stk, &outs) == KERN_SUCCESS &&
+        outs == sizeof(stk)) {
+        fprintf(g_logfp, "[R277] %s t%u sp=0x%lx stack:", tag, tid, (unsigned long)sp);
+        for (int k = 0; k < 8; k++) fprintf(g_logfp, " +0x%x=0x%llx", k*8,
+                                             (unsigned long long)stk[k]);
+        fprintf(g_logfp, "\n");
+    }
+}
+
 static void *neb_r275_hang_sample(void *arg)
 {
     (void)arg;
@@ -714,21 +754,64 @@ static void *neb_r275_hang_sample(void *arg)
             mach_msg_type_number_t cnt = 0;
             kern_return_t kr = task_threads(mach_task_self(), &ths, &cnt);
             if (kr == KERN_SUCCESS) {
-                fprintf(g_logfp, "[R276] 卡死采样 round=%d threads=%u\n",
-                        round, (unsigned)cnt);
+                /* 分组：相同 (pc,lr,x16) 的等待线程只取一个代表回溯栈，
+                   避免 67 线程全打栈把日志撑爆；t0 始终单独打。 */
+                struct { uint64_t pc, lr, x16; unsigned rep; int count; } grp[16];
+                int ngrp = 0;
                 for (mach_msg_type_number_t i = 0; i < cnt; i++) {
                     arm_thread_state64_t st;
                     mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
-                    kern_return_t kr2 = thread_get_state(ths[i], ARM_THREAD_STATE64,
-                                                        (thread_state_t)&st, &c);
-                    if (kr2 == KERN_SUCCESS) {
-                        fprintf(g_logfp,
-                            "[R276]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x16=0x%llx x17=0x%llx\n",
-                            (unsigned)i,
-                            (unsigned long long)st.__pc, (unsigned long long)st.__lr,
-                            (unsigned long long)st.__sp, (unsigned long long)st.__x[29],
-                            (unsigned long long)st.__x[16],
-                            (unsigned long long)st.__x[17]);
+                    if (thread_get_state(ths[i], ARM_THREAD_STATE64,
+                                         (thread_state_t)&st, &c) != KERN_SUCCESS) continue;
+                    int g = -1;
+                    for (int k = 0; k < ngrp; k++) {
+                        if (grp[k].pc == st.__pc && grp[k].lr == st.__lr &&
+                            grp[k].x16 == st.__x[16]) { g = k; break; }
+                    }
+                    if (g < 0 && ngrp < 16) {
+                        g = ngrp++;
+                        grp[g].pc = st.__pc; grp[g].lr = st.__lr;
+                        grp[g].x16 = st.__x[16]; grp[g].rep = (unsigned)i;
+                        grp[g].count = 0;
+                    }
+                    if (g >= 0) grp[g].count++;
+                }
+                fprintf(g_logfp, "[R277] 分组 round=%d threads=%u groups=%d\n",
+                        round, (unsigned)cnt, ngrp);
+                for (int k = 0; k < ngrp; k++) {
+                    fprintf(g_logfp,
+                        "[R277]   g%d count=%d rep=t%u pc=0x%llx lr=0x%llx x16=0x%llx\n",
+                        k, grp[k].count, grp[k].rep,
+                        (unsigned long long)grp[k].pc, (unsigned long long)grp[k].lr,
+                        (unsigned long long)grp[k].x16);
+                    mach_msg_type_number_t ti = grp[k].rep;
+                    if (ti < cnt) {
+                        arm_thread_state64_t st;
+                        mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+                        if (thread_get_state(ths[ti], ARM_THREAD_STATE64,
+                                             (thread_state_t)&st, &c) == KERN_SUCCESS) {
+                            neb_r277_print_stack("grp", grp[k].rep, &st,
+                                                 grp[k].rep == 0 ? 14 : 6);
+                        }
+                    }
+                }
+                if (round % 5 == 1) {
+                    fprintf(g_logfp, "[R276] 卡死采样 round=%d threads=%u\n",
+                            round, (unsigned)cnt);
+                    for (mach_msg_type_number_t i = 0; i < cnt; i++) {
+                        arm_thread_state64_t st;
+                        mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+                        kern_return_t kr2 = thread_get_state(ths[i], ARM_THREAD_STATE64,
+                                                            (thread_state_t)&st, &c);
+                        if (kr2 == KERN_SUCCESS) {
+                            fprintf(g_logfp,
+                                "[R276]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x16=0x%llx x17=0x%llx\n",
+                                (unsigned)i,
+                                (unsigned long long)st.__pc, (unsigned long long)st.__lr,
+                                (unsigned long long)st.__sp, (unsigned long long)st.__x[29],
+                                (unsigned long long)st.__x[16],
+                                (unsigned long long)st.__x[17]);
+                        }
                     }
                 }
                 vm_deallocate(mach_task_self(), (vm_address_t)ths,
@@ -6038,6 +6121,13 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R277] ===== R276 实证 20 字节恢复成功；深度 fp 栈采样定位恢复后全局等待死锁 =====\n"
+             " R276 真机 BUILD=... 铁证：[R276] 恢复 target 20 字节 readback=OK，\n"
+             " 坏跳转活锁消失，PatchAll 339/330 + Chainloader complete + NOS DebugTools/\n"
+             " DataSaver 已启动；随后 200 轮 x2s 全线程冻结：t0 x16=-47(mach_msg2_trap)、\n"
+             " 38 线程 x16=-36(semaphore_wait_trap)、7 线程 x16=-38(semaphore_timedwait_trap)。\n"
+             " R277 零行为改变：对每个等待分组代表打 AAPCS64 fp 链与栈顶 8 字，\n"
+             " 定性主线程究竟在等哪把锁/哪个 Mach 端口，再做针对性真修。0降级、零跳过。\n");
         hlog("[host][R276] ===== 补恢复 4B4 的 adrp x17：根治 R274 卡死 =====\n"
              " R274 真机 BUILD=3fe7a9db0e6e 铁证：pre4=0x9025f551 = adrp x17,\n"
              " Dobby 12 字节跳板实际从 target-4(0x...4B4) 起(adrp/add/br x17)，\n"
