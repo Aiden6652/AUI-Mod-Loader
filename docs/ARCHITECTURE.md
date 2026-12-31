@@ -28,7 +28,7 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 - **`MAP_JIT` 翻转**：`.text` / `.data` 段在 `vm_protect`、`prot=0x3 max=0x7 share=0` 等状态间切换，使用窗口页降低并发竞态。
 - **处理器兜底**：取指 fault 时按页属性判断是否需要翻回 RX，上限 4096 次；每次打印 `[R261] 取指fault` 便于定死漏网路径。
 
-## 坏跳转总处置（R260 – R270）
+## 坏跳转总处置（R260 – R271）
 
 真机中 AOT 代码会被间接劫持，跳到全 0 或垃圾数据页取指。判据逐步收敛为：
 
@@ -38,7 +38,8 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 | `pc_bad260` | PC 与 `pc-4` 均可读且全 0；读失败一律交给 R261 取指 fault，不误抢合法序言 |
 | `pc_noexec265` | PC 所在页 `max_protection` 无 `VM_PROT_EXECUTE`，覆盖全 0 与含垃圾数据的非全 0 落点 |
 | `pc_udf267` | PC 页可读且 `*(volatile uint32_t *)PC` 高 16 位为 0（ARM64 `UDF` 未定义指令空间），覆盖落在 ASCII/字符串数据页、但页 `max` 含 X 的坏跳转 |
-| `r269_pair`（R270 扩至 64 槽） | 同一 `(LR, target)` 命中 ≥2 次即确认坏跳转对，已确认对永不淘汰且不受 4096 配额限制；合法 JIT W^X 取指 fault 的 `x16/x17` 不等于 PC，不触发 |
+| `r269_pair`（R270 扩至 64 槽，R271 加 `mode`/`skips`） | 同一 `(LR, target)` 命中 ≥2 次即确认坏跳转对，已确认对永不淘汰；合法 JIT W^X 取指 fault 的 `x16/x17` 不等于 PC，不触发 |
+| `mode` 三态活锁熔断（R271） | `mode=0` 重定向到 `bl` 目标；同一确认对重定向 ≥8 次不收敛（PC 每次 +0x790 扫过未映射区、寄存器不变）→ `mode=1` 退回 LR 跳过该 `bl`；再退回 ≥32 次仍不收敛 → `mode=2` 熔断交 mono handler。全局自愈上限 65536，确认对同样计数；现场日志按同一 LR 的 PC 漂移链前 2 次 + 每 512 次节流 |
 | `pc_unmapped270` / `target spin`（R270） | PC 页未映射也认定跳飞；LR 与目标不限 image/共享属性，仅要求 R-X 且目标指令非全 0/UDF；目标瞬时落在 W^X 窗口时 spin 512×100µs 复查，仅在解码或目标持久失败时退回 LR |
 | 栈页全 0 / RW 数据页垃圾 | 辅助现场特征 |
 | `LR` 在 UnityFramework R-X 页 | 保证可从 `LR-4` 取证 |

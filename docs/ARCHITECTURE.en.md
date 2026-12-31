@@ -28,7 +28,7 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **`MAP_JIT` flipping**: segments switch between `vm_protect`, `prot=0x3 max=0x7 share=0`, and other states using a window page to reduce concurrency races.
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
-## Unified bad-branch dispatch (R260 – R270)
+## Unified bad-branch dispatch (R260 – R271)
 
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
@@ -38,7 +38,8 @@ On device, AOT code can be hijacked and fetch instructions from zeroed or garbag
 | `pc_bad260` | PC and `pc-4` both readable and all zero; a read failure is handed to R261 instruction-fetch fault instead of hijacking valid prologues |
 | `pc_noexec265` | PC page `max_protection` lacks `VM_PROT_EXECUTE`, covering both all-zero and non-zero garbage landing pages |
 | `pc_udf267` | PC page is readable and the upper 16 bits of `*(volatile uint32_t *)PC` are 0 (ARM64 `UDF` undefined-instruction space), covering string/ASCII data pages whose `max` still includes X |
-| `r269_pair` (64 slots in R270) | The `(LR, target)` pair is confirmed at ≥2 hits, never evicted once confirmed, and exempt from the 4096 cap; legitimate JIT W^X instruction-fetch faults never have `x16/x17 == PC` |
+| `r269_pair` (64 slots in R270; `mode`/`skips` in R271) | The `(LR, target)` pair is confirmed at ≥2 hits and never evicted; legitimate JIT W^X instruction-fetch faults never have `x16/x17 == PC` |
+| Three-state livelock breaker (R271) | `mode=0` redirects to the `bl` target; ≥8 non-converging redirects of one confirmed pair (PC drifting +0x790 across unmapped pages with unchanged registers) → `mode=1` returns to LR, skipping that `bl`; ≥32 such returns → `mode=2` trips the breaker and hands off to mono. Global self-heal cap 65536 including confirmed pairs; fault traces throttled per-LR on drifting PCs (first 2 + every 512th) |
 | `pc_unmapped270` / target spin (R270) | Unmapped PC pages also count as bad jumps; no image/shared restriction on LR or target (R-X + non-zero/non-UDF instruction only); if the target is transiently inside a W^X window, spin 512×100µs and recheck, falling back to LR only when decoding or the target persistently fails |
 | Zeroed stack / RW data page garbage | Supporting scene evidence |
 | `LR` in UnityFramework R-X page | Ensures `LR-4` evidence is trustworthy |

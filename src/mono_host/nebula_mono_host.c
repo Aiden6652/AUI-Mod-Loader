@@ -2720,7 +2720,10 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        不再依赖 PC 处字节内容，零误伤合法 JIT 窗口。 */
     /* [R270] 确认表 16->64 槽，已确认对(hits>=2)永不淘汰：
        避免高密度坏跳转对把早期确认项顶掉导致重新漏网。 */
-    struct r269_pair { uintptr_t lr, target; int hits; };
+    /* [R271] mode: 0=重定向到 bl 目标, 1=退回LR跳过bl(活锁切换), 2=熔断交mono；
+       skips: mode=1 后的退回次数。R270 真机同一确认对重定向 293 万次不收敛、
+       PC 每次 +0x790 扫过 1GB 未映射区并刷出 4GB 日志，必须熔断。 */
+    struct r269_pair { uintptr_t lr, target; int hits, mode, skips; };
     static struct r269_pair r269_pairs[64];
     if (__sync_add_and_fetch(&r158_in, 1) > 1) {
         struct sigaction d; memset(&d, 0, sizeof(d));
@@ -2744,7 +2747,25 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         vm_address_t pg = (vm_address_t)(fa & ~((uintptr_t)ps - 1));
         if (pg == s_r234_pg && r234_pc == s_r234_pc) s_r234_same++;
         else { s_r234_pg = pg; s_r234_pc = r234_pc; s_r234_same = 1; }
-        int r234_show = (s_r234_same <= 2 || (s_r234_same % 4096) == 0);
+        /* [R271] 坏跳转链 PC 每次 +0x790 漂移，旧「同页同 PC」节流永不命中，
+           293 万次 fault × 23 行 = 4GB 日志。按同一 LR 的间接跳转链连续计数：
+           前 2 次 + 每 512 次打一条完整现场，信息不丢、日志降 3 个数量级。 */
+        static uintptr_t s_r271_lr = 0;
+        static int s_r271_cnt = 0;
+        uintptr_t r271_lr = 0, r271_x16 = 0, r271_x17 = 0;
+#ifdef __arm64__
+        if (ucv) {
+            r271_lr = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__lr;
+            r271_x16 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[16];
+            r271_x17 = (uintptr_t)((ucontext_t *)ucv)->uc_mcontext->__ss.__x[17];
+        }
+#endif
+        int r271_ind = (r234_pc != 0 && (r271_x17 == r234_pc || r271_x16 == r234_pc));
+        if (r271_ind && r271_lr == s_r271_lr) s_r271_cnt++;
+        else { s_r271_lr = r271_lr; s_r271_cnt = 1; }
+        int r234_show = (s_r234_same <= 2 || (s_r234_same % 4096) == 0 ||
+                         (r271_ind && s_r271_cnt >= 2 &&
+                          (s_r271_cnt <= 2 || (s_r271_cnt % 512) == 0)));
         if (r234_show) {
         vm_address_t a = pg;
         vm_size_t sz = 0;
@@ -2975,12 +2996,14 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     target270 = (uintptr_t)uc270->uc_mcontext->__ss.__x[rn270];
                 }
                 /* 查 (LR,target) 确认表 */
-                int slot270 = -1, hits270 = 0;
+                int slot270 = -1, hits270 = 0, mode270 = 0, skips270 = 0;
                 if (target270 >= 16) {
                     for (int k270 = 0; k270 < 64; k270++)
                         if (r269_pairs[k270].lr == lr270 &&
                             r269_pairs[k270].target == target270) {
-                            slot270 = k270; hits270 = r269_pairs[k270].hits; break;
+                            slot270 = k270; hits270 = r269_pairs[k270].hits;
+                            mode270 = r269_pairs[k270].mode;
+                            skips270 = r269_pairs[k270].skips; break;
                         }
                 }
                 int confirmed270 = (hits270 >= 2);
@@ -3030,21 +3053,72 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                 r269_pairs[slot270].lr = lr270;
                                 r269_pairs[slot270].target = target270;
                                 r269_pairs[slot270].hits = 0;
+                                r269_pairs[slot270].mode = 0;
+                                r269_pairs[slot270].skips = 0;
                             }
                         }
                         if (slot270 >= 0) hits270 = ++r269_pairs[slot270].hits;
                         confirmed270 = (hits270 >= 2);
-                        /* 已确认对不受 4096 配额限制；未确认对仍受配额保护 */
-                        if (confirmed270 || r253_rescues < 4096) {
+                        /* [R271] 活锁判定与三级策略：
+                           mode=0 重定向到真实 bl 目标（正常路径）；
+                           同一确认对重定向 >=8 次仍不收敛（R270 真机精确 +0x790
+                           扫过 1GB 未映射区、寄存器一字不差、293 万次），说明
+                           target 内部又把 PC 引回坏跳转链 -> mode=1 改退回 LR
+                           跳过这条 bl，让调用方继续往下走；
+                           mode=1 后再退回 >=32 次仍不收敛 -> mode=2 熔断，
+                           不再自愈，交 mono handler 暴露真实崩溃栈，绝不无限空转。 */
+                        if (confirmed270 && mode270 == 0 && hits270 >= 8) {
+                            mode270 = 1;
+                            if (slot270 >= 0) r269_pairs[slot270].mode = 1;
+                            if (g_logfp) {
+                                int dlr270 = dladdr((void *)lr270, &di270);
+                                fprintf(g_logfp,
+                                    "[R271] 坏跳转活锁切换 lr=0x%lx pc=0x%lx target=0x%lx sym=%s "
+                                    "(重定向 %d 次不收敛, 改退回LR跳过bl)\n",
+                                    (unsigned long)lr270, (unsigned long)pc270,
+                                    (unsigned long)target270,
+                                    (dlr270 && di270.dli_sname) ? di270.dli_sname : "?",
+                                    hits270);
+                                fflush(g_logfp);
+                            }
+                        }
+                        if (confirmed270 && mode270 == 1) {
+                            if (slot270 >= 0) skips270 = ++r269_pairs[slot270].skips;
+                            else skips270++;
+                            if (skips270 >= 32) {
+                                mode270 = 2;
+                                if (slot270 >= 0) r269_pairs[slot270].mode = 2;
+                                if (g_logfp)
+                                    fprintf(g_logfp,
+                                        "[R271] 坏跳转活锁熔断 lr=0x%lx target=0x%lx "
+                                        "(退回LR %d 次仍不收敛, 交mono handler)\n",
+                                        (unsigned long)lr270, (unsigned long)target270,
+                                        skips270);
+                                /* 不 return，落到下方转发 mono handler */
+                            } else if (r253_rescues < 65536) {
+                                uc270->uc_mcontext->__ss.__pc = lr270; /* 跳过 bl */
+                                r253_rescues++;
+                                if (g_logfp && (skips270 <= 4 || (skips270 % 64) == 0)) {
+                                    fprintf(g_logfp,
+                                        "[R271] 坏跳转退回LR(活锁) lr=0x%lx pc=0x%lx -> lr=0x%lx skips=%d n=%d\n",
+                                        (unsigned long)lr270, (unsigned long)pc270,
+                                        (unsigned long)lr270, skips270, r253_rescues);
+                                    fflush(g_logfp);
+                                }
+                                return;
+                            }
+                        }
+                        /* 全局自愈上限 65536（确认对也计数），杜绝任何形态的无限空转 */
+                        if (mode270 < 2 && r253_rescues < 65536) {
                             uc270->uc_mcontext->__ss.__pc = target270; /* LR 不动 */
-                            if (!confirmed270) r253_rescues++;
+                            r253_rescues++;
                             if (g_logfp && (confirmed270 && hits270 == 2 ||
-                                            !confirmed270 || (hits270 % 128) == 0)) {
+                                            !confirmed270 || (hits270 % 512) == 0)) {
                                 int dlr270 = dladdr((void *)lr270, &di270);
                                 int dtg270 = dladdr((void *)target270, &dt270);
                                 if (confirmed270 && hits270 == 2)
                                     fprintf(g_logfp,
-                                        "[R270] 坏跳转对确认 lr=0x%lx target=0x%lx sym=%s -> %s (命中2次, 永久不受PC字节/配额约束)\n",
+                                        "[R270] 坏跳转对确认 lr=0x%lx target=0x%lx sym=%s -> %s (命中2次)\n",
                                         (unsigned long)lr270, (unsigned long)target270,
                                         (dlr270 && di270.dli_sname) ? di270.dli_sname : "?",
                                         (dtg270 && dt270.dli_sname) ? dt270.dli_sname : "?");
@@ -3063,18 +3137,23 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                             }
                             return;
                         }
+                        if (mode270 >= 2 && g_logfp && (hits270 % 1024) == 0)
+                            fprintf(g_logfp,
+                                "[R271] 坏跳转已熔断交mono lr=0x%lx pc=0x%lx hits=%d\n",
+                                (unsigned long)lr270, (unsigned long)pc270, hits270);
                     }
                 }
                 /* 解码失败或 target 持久不可执行：仅在确定性坏跳转证据下退回 LR */
-                if (pc_zero270 || pc_unmapped270 || pc_noexec270 || pc_udf270 ||
-                    confirmed270) {
-                    if (r253_rescues < 4096) {
+                if (mode270 < 2 &&
+                    (pc_zero270 || pc_unmapped270 || pc_noexec270 || pc_udf270 ||
+                     confirmed270)) {
+                    if (r253_rescues < 65536) {
                         uc270->uc_mcontext->__ss.__pc = lr270;
                         r253_rescues++;
-                        if (g_logfp) {
+                        if (g_logfp && (r253_rescues <= 4 || (r253_rescues % 64) == 0)) {
                             int dlr270 = dladdr((void *)lr270, &di270);
                             fprintf(g_logfp,
-                                "[R270] 坏跳转退回LR pc=0x%lx -> lr=0x%lx bl=0x%08x target=0x%lx sym=%s (n=%d/4096)\n",
+                                "[R270] 坏跳转退回LR pc=0x%lx -> lr=0x%lx bl=0x%08x target=0x%lx sym=%s (n=%d/65536)\n",
                                 (unsigned long)pc270, (unsigned long)lr270,
                                 bl270, (unsigned long)target270,
                                 (dlr270 && di270.dli_sname) ? di270.dli_sname : "?",
@@ -5847,6 +5926,15 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R271] ===== 坏跳转活锁熔断：修 R270 无限重定向 293 万次刷 4GB 日志 =====\n"
+             " R270 真机 BUILD=d21781915cce: 托管层全通、PatchAll 339/330、Chainloader complete；\n"
+             " [R270] 坏跳转对确认 lr=0x118e46a2c target=0x118e8e4b8 后同一确认对以 +0x790 步长\n"
+             " 扫过 1GB 未映射区、寄存器一字不差，重定向 2937088 次不收敛，现场日志 4700 万行/4GB。\n"
+             " 根因：已确认对永久不受配额约束，而 target 内部又把 PC 引回坏跳转链 -> 活锁。\n"
+             " 修法：①同一确认对重定向 >=8 次不收敛即切 mode=1 退回 LR 跳过该 bl；\n"
+             " ②退回 >=32 次仍不收敛切 mode=2 熔断交 mono handler 暴露真实崩溃栈；\n"
+             " ③全局自愈上限 65536（确认对也计数）；④现场日志按同一 LR 的 PC 漂移链\n"
+             " 前 2 次+每 512 次节流，杜绝 4GB 刷屏。0降级, 不碰 IPA/模组dll/PC 原生联机。\n");
         hlog("[host][R270] ===== 坏跳转总处置：一次补齐全部漏网维度（不追 PC 落点容貌）=====\n"
              " R269 判据仍依赖 PC 字节/页 max，且仅认 x17 / 16 槽 / 4 次确认 / 4096 配额 /"
              " UnityFramework LR 与目标，任一变化即漏网。R270 把坏跳转处置收拢为 fault handler"
