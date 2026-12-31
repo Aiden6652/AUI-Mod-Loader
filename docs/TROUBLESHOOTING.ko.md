@@ -10,7 +10,7 @@
 
 | 마커 | 의미 | 조치 |
 |---|---|---|
-| `[host][R266]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
+| `[host][R277]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
 | `PatchAll seq=339 ok=330` | BepInEx 패치 진행 완료 | 정상 |
 | `Chainloader startup complete` | BepInEx 체인로더 완료 | 정상 |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | 실행 불가 W^X 페이지 명령어 인출 fault | 페이지 플립으로 자가 복구, 소량은 정상 |
