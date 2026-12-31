@@ -43,7 +43,7 @@ Host logs go to syslog and to log files under `Documents/` on the device. Key ma
 
 | Marker | Meaning |
 |---|---|
-| `[host][R268]` | Current host version banner |
+| `[host][R269]` | Current host version banner |
 | `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |
 | `Chainloader startup complete` | BepInEx chainloader finished |
 | `[R261] 取指fault` | W^X instruction-fetch fault, self-healed by page flip |

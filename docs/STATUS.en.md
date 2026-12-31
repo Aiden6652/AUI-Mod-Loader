@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2026-12-31 / R268
+> Last updated: 2026-12-31 / R269
 
 ## Test environment
 
@@ -26,16 +26,17 @@
 | R265 | `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 13 instruction-fetch faults all self-healed, 256 bad-branch redirects succeeded but hit the 256 cap; expanded criteria to non-executable PC pages |
 | R266 | Cap raised to 4096; added `TryCast` / `UnboxUnsafe` `NativeClassPtr` fallback patch; on-device cap no longer saturates; surfaced `TryCast[Object]` exception |
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
-| R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed, pending retest |
+| R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
+| R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
 
 ## Current conclusion
 
 - The BepInEx chainloader runs on device up to `Chainloader startup complete`.
 - Instruction-fetch faults and bad branches all self-heal; no jetsam / `SIGKILL` in the logs — **not OOM**.
-- Still not a release candidate: R268 needs an on-device retest to confirm `NebulaPlugin.LoadInternal` completes `sceneLoaded` registration and reaches the lobby.
+- Still not a release candidate: R269 needs an on-device retest to confirm all post-565 bad branches are caught and the game reaches the lobby.
 
 ## Next steps
 
-1. R268 on-device retest: confirm `[host][R268]` banner, `[R268] 完成，patched=3`, `brtrue` targeting the R266 prefix entry in IL, no `Error loading [NebulaLoader]`, and continued startup after `PatchAll seq=339 ok=330`.
+1. R269 on-device retest: confirm `[host][R269]` banner, `[R269] 坏跳转对确认`, no `Error loading [NebulaLoader]`, and continued startup after `PatchAll seq=339 ok=330` into the lobby.
 2. If uncovered bad-branch patterns remain, extend criteria using `[R262] 退回LR取证` and `[R264] LR-4直读` evidence.
 3. Cross-check with [iceInEx](https://github.com/Aiden6652/iceInEx), the native iOS port of the official full BepInEx 6 chain; once iceInEx passes on-device verification, replace Ice star's load chain with it.

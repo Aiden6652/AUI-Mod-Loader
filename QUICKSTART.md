@@ -43,7 +43,7 @@ bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 
 | 标记 | 含义 |
 |---|---|
-| `[host][R268]` | 当前宿主版本 banner |
+| `[host][R269]` | 当前宿主版本 banner |
 | `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |
 | `Chainloader startup complete` | BepInEx 链加载器完成 |
 | `[R261] 取指fault` | W^X 取指异常，由页翻转自愈 |

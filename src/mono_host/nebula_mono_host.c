@@ -2703,6 +2703,16 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
     /* [R255] 每线程坏跳转自愈计数提到函数顶部，供「栈页/RW数据页」与
        「取指 fault 分支」两处共用一套配额与护栏，避免同一坏跳转换落点后漏网。 */
     static __thread int r253_rescues = 0;
+    /* [R269] 已确认坏跳转对 (LR, target) 表：R268 真机托管层已彻底跑通
+       (Error loading [NebulaLoader] 消失、mono_runtime_invoke 无托管异常)，
+       仅剩同一条 AOT bl (lr=0x118bc2a2c / lr-4=0x94011ea4 / target=0x118c0a4b8)
+       以精确 +0x790 步长扫过 1MB 匿名数据区 565 次；PC 处 4 字节前段是全 0，
+       后段变成普通指针数据(如 0x4f106900 高16位非0)，R267 pc_udf267 漏网，
+       落到 R261 翻 R-X 执行数据 -> UNKNOWN。合法 W^X 取指 fault 的 LR 分散在
+       Mono JIT 各处，不会同一 (LR,target) 反复命中；故按重复次数确认坏跳转对后，
+       不再依赖 PC 处字节内容，零误伤合法 JIT 窗口。 */
+    struct r269_pair { uintptr_t lr, target; int hits; };
+    static struct r269_pair r269_pairs[16];
     if (__sync_add_and_fetch(&r158_in, 1) > 1) {
         struct sigaction d; memset(&d, 0, sizeof(d));
         d.sa_handler = SIG_DFL; sigaction(sig, &d, NULL); raise(sig);
@@ -2942,8 +2952,13 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                     fflush(g_logfp);
                 }
             }
+            int r269_lr_known = 0;
+            for (int k269 = 0; k269 < 16; k269++)
+                if (r269_pairs[k269].lr == lr260 && r269_pairs[k269].hits > 0) {
+                    r269_lr_known = 1; break;
+                }
             int pc_bad260 = pc_zero260 || pc_noexec265 || pc_udf267;
-            if (lr_exec260 && pc_bad260 &&
+            if (lr_exec260 && (pc_bad260 || r269_lr_known) &&
                 dladdr((void *)lr260, &di260) && di260.dli_fname &&
                 (strstr(di260.dli_fname, "UnityFramework") ||
                  strstr(di260.dli_fname, "libnebula_standard"))) {
@@ -2994,17 +3009,45 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                          (dladdr((void *)target260, &dt260) && dt260.dli_fname &&
                           (strstr(dt260.dli_fname, "UnityFramework") ||
                            strstr(dt260.dli_fname, "libnebula_standard"))))) {
+                        /* [R269] 同一 (LR,target) 命中 >=4 次即确认坏跳转对：
+                           之后 PC 处 4 字节即便是普通指针数据也直接重定向，
+                           不再漏给 R261 翻 R-X 后执行数据。 */
+                        int r269_slot = -1, r269_hits = 0;
+                        for (int k269 = 0; k269 < 16; k269++) {
+                            if (r269_pairs[k269].lr == lr260 &&
+                                r269_pairs[k269].target == target260) {
+                                r269_slot = k269; break;
+                            }
+                        }
+                        if (r269_slot < 0) {
+                            for (int k269 = 0; k269 < 16; k269++)
+                                if (r269_pairs[k269].hits == 0) { r269_slot = k269; break; }
+                            if (r269_slot < 0) r269_slot = 0;
+                            r269_pairs[r269_slot].lr = lr260;
+                            r269_pairs[r269_slot].target = target260;
+                            r269_pairs[r269_slot].hits = 0;
+                        }
+                        r269_hits = ++r269_pairs[r269_slot].hits;
+                        int r269_confirmed = (r269_hits >= 4);
+                        if (!pc_bad260 && !r269_confirmed)
+                            return; /* 未确认且 PC 处字节合法：交 R261，不抢合法 W^X 窗口 */
                         uc260->uc_mcontext->__ss.__pc = target260;
                         r253_rescues++;
                         if (g_logfp) {
+                            if (r269_hits == 4)
+                                fprintf(g_logfp,
+                                    "[R269] 坏跳转对确认 lr=0x%lx target=0x%lx sym=%s (已命中4次, 后续不受PC字节约束)\n",
+                                    (unsigned long)lr260, (unsigned long)target260,
+                                    di260.dli_sname ? di260.dli_sname : "?");
                             fprintf(g_logfp,
-                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s max=0x%x sig=%d (n=%d/4096)\n",
+                                "[R260] 坏跳转重定向 kind=%s pc=0x%lx -> target=0x%lx lr=0x%lx sym=%s target_sym=%s max=0x%x sig=%d (n=%d/4096) r269=%d\n",
                                 rn260 >= 0 ? "blr-target" : "bl-target",
                                 (unsigned long)pc260, (unsigned long)target260,
                                 (unsigned long)lr260,
                                 di260.dli_sname ? di260.dli_sname : "?",
                                 dt260.dli_sname ? dt260.dli_sname : "?",
-                                (unsigned int)bpc265.max_protection, sig, r253_rescues);
+                                (unsigned int)bpc265.max_protection, sig, r253_rescues,
+                                r269_confirmed);
                             fflush(g_logfp);
                         }
                         return;
@@ -5774,6 +5817,16 @@ static void *boot_thread_impl(void *arg) {
              " 并在最终 IL 布局上重跑 VerifyNullGuard + VerifyPrelude + 全量栈校验; 幂等路径同样落到前缀首条。"
              " 原生坏跳转链不动(R267 pc_udf267 在本场未触发, pc_zero260 已覆盖全 0 页)。"
              " 0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R269] ===== R268 真机托管全通 -> 坏跳转对确认，消除 PC 字节判据漏网 =====\n"
+             " R268 真机 BUILD=eb68073b3ba4(iPad16,3/iOS18.6): Error loading [NebulaLoader] 彻底消失,"
+             " mono_runtime_invoke 无托管异常, PatchAll seq=339 ok=330, Chainloader startup complete,"
+             " sceneLoaded 触发 NOS 加载协程; 但同一 AOT bl(lr=0x118bc2a2c / lr-4=0x94011ea4 /"
+             " target=0x118c0a4b8, mono_class_get_checked)以精确 +0x790 步长扫过 1MB 匿名数据区"
+             " 565/4096 次, 最后 pc=0x34f106860 处 4 字节是普通指针 0x4f106900(高16位非0),"
+             " R267 pc_udf267 漏网 -> R261 翻 R-X 执行数据 UNKNOWN。\n"
+             " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
+             " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
+             " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
         {
             char ios_ver[32] = {0};
             size_t ios_len = sizeof(ios_ver);

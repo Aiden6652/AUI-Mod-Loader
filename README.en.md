@@ -1,6 +1,6 @@
 # Ice star
 
-> **Current version: R268 (2026-12-31, in development, no release candidate)**
+> **Current version: R269 (2026-12-31, in development, no release candidate)**
 > Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
 > No IPA rewriting, no mod DLL changes, no changes to PC native multiplayer.
 
@@ -28,6 +28,7 @@ Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
 | R266 | Raised bad-branch cap from 256 to 4096; added a Cecil tool to fall back `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>` to `GetNativeClassPointer(typeof(T))` and write back when `NativeClassPtr == 0` |
 | R267 | On-device 283 bad-branch redirects without hitting the cap; fixed the null-`this` NRE in `UnityAction`2.op_Addition` (`TryCast` / `Cast` / `UnboxUnsafe` guard `this == null -> default(T)`); added PC-on-UDF data-page bad-branch detection |
 | R268 | Fixed the R267 IL regression: the null-`this` guard `brtrue` jumped past the R266 `NativeClassPtr` fallback prefix, restoring `TryCast[Object]` `ArgumentException`; prefix is now emitted before the guard and `brtrue` lands on the prefix entry, with stack verification on the final IL layout |
+| R269 | R268 on-device managed layer fully clean (`Error loading [NebulaLoader]` gone); added `(LR,target)` bad-branch pair confirmation so after 4 hits redirection no longer depends on PC instruction bytes, fixing the leak at PC landing on pointer data after 565 redirects |
 
 **Diagnosis**: instruction-fetch faults and bad-branch redirects in the log are self-healing runtime exceptions. There is no jetsam and no `SIGKILL` — **this is not OOM**. There is still no release candidate; CI artifacts are for debugging only.
 
@@ -37,7 +38,7 @@ Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
 - **IL2CPP bridge**: resolves `libil2cpp` / UnityFramework symbols at runtime to obtain class pointers, method pointers, and metadata
 - **Hooks**: Dobby inline hooks; `R60/R61/R96b` merge `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy` into the main dylib via a shim so upstream `DobbyDestroy` never writes back to signed code pages
 - **W^X and self-write**: whole-page anonymization + thread freezing + `MAP_JIT` flipping with `vm_protect` / `sys_icache_invalidate` to patch code pages within iOS W^X rules
-- **Bad-branch redirect**: chained `SIGSEGV` / `SIGBUS` handlers detect AOT bad branches via `x16/x17 == PC`, zeroed stack/PC pages, non-executable PC page `max`, ARM64 UDF instructions at PC, and CPU-read `LR-4` `bl`/`blr` decoding; PC is corrected to the real target, cap 4096
+- **Bad-branch redirect**: chained `SIGSEGV` / `SIGBUS` handlers detect AOT bad branches via `x16/x17 == PC`, zeroed stack/PC pages, non-executable PC page `max`, ARM64 UDF instructions at PC, repeated `(LR,target)` confirmation, and CPU-read `LR-4` `bl`/`blr` decoding; PC is corrected to the real target, cap 4096
 - **Cecil IL patch**: idempotent build-time IL patch on `Il2CppInterop.Runtime.dll` fixing proxy class resolution when `NativeClassPtr` is 0
 
 ## Multiplayer

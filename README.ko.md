@@ -1,6 +1,6 @@
 # Ice star
 
-> **현재 버전: R268 (2026-12-31, 개발 중, 배포 후보 없음)**
+> **현재 버전: R269 (2026-12-31, 개발 중, 배포 후보 없음)**
 > iOS에서 단일 dylib를 주입해 AOT IL2CPP 게임에 BepInEx 6 관리형 체인과 HarmonyX 모드를 로드합니다.
 > IPA 수정 없음, 모드 DLL 수정 없음, PC 네이티브 멀티플레이 변경 없음.
 
@@ -28,6 +28,7 @@ Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호�
 | R266 | 잘못된 분기 상한 256 → 4096; Cecil 도구 추가로 `NativeClassPtr == 0`일 때 `Il2CppObjectBase.TryCast<T>` / `UnboxUnsafe<T>`가 `GetNativeClassPointer(typeof(T))`로 폴백하고 클래스 포인터를 기록 |
 | R267 | 실기기에서 상한에 걸리지 않고 잘못된 분기 283회 리디렉트; `UnityAction`2.op_Addition`의 null `this` NRE 수정(`TryCast` / `Cast` / `UnboxUnsafe`에 `this == null → default(T)` 가드); PC가 UDF 데이터 페이지에 떨어지는 판단 기준 추가 |
 | R268 | R267 IL 회귀 수정: null `this` 가드의 `brtrue`가 R266 `NativeClassPtr` 폴백 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException`이 재발; 프리픽스를 먼저 삽입하고 가드의 `brtrue`를 프리픽스 진입점으로 연결, 최종 IL 레이아웃에서 스택 검증 재실행 |
+| R269 | R268 실기기에서 관리자 계층 완전 통과(`Error loading [NebulaLoader]` 소멸); `(LR,target)` 잘못된 분기 쌍 반복 확인 추가로 4회 이후 PC 명령 바이트 의존 제거, 565회 후 포인터 데이터 페이지 낙착 누수 수정 |
 
 **진단 결론**: 로그의 명령어 인출 fault와 잘못된 분기 리디렉트는 자가 복구되는 런타임 예외입니다. jetsam도 `SIGKILL`도 없으며 **OOM이 아닙니다**. 아직 배포 후보는 없고 CI 산출물은 디버깅용입니다.
 
@@ -37,7 +38,7 @@ Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호�
 - **IL2CPP 브리지**: 런타임에 `libil2cpp` / UnityFramework 심볼을 해석해 클래스 포인터, 메서드 포인터, 메타데이터를 얻습니다
 - **훅**: Dobby 인라인 훅. `R60/R61/R96b`로 `DobbyPrepare` / `DobbyCommit` / `DobbyDestroy`를 shim을 통해 메인 dylib에 병합해 업스트림 `DobbyDestroy`가 서명된 코드 페이지에 쓰지 않도록 합니다
 - **W^X와 자가 기록**: 전체 페이지 익명화 + 스레드 정지 + `MAP_JIT` 플립을 `vm_protect` / `sys_icache_invalidate`와 조합해 iOS W^X 제약 안에서 코드 페이지를 수정합니다
-- **잘못된 분기 리디렉트**: 체인 `SIGSEGV` / `SIGBUS` 핸들러가 `x16/x17 == PC`, 0으로 채워진 스택/PC 페이지, 실행 불가 PC 페이지, PC 위치의 ARM64 UDF 명령, CPU 직독 `LR-4`의 `bl`/`blr` 디코드로 AOT 잘못된 분기를 식별하고 PC를 실제 목표로 보정합니다(상한 4096)
+- **잘못된 분기 리디렉트**: 체인 `SIGSEGV` / `SIGBUS` 핸들러가 `x16/x17 == PC`, 0으로 채워진 스택/PC 페이지, 실행 불가 PC 페이지, PC 위치의 ARM64 UDF 명령, `(LR,target)` 반복 확인, CPU 직독 `LR-4`의 `bl`/`blr` 디코드로 AOT 잘못된 분기를 식별하고 PC를 실제 목표로 보정합니다(상한 4096)
 - **Cecil IL 패치**: 빌드 시 `Il2CppInterop.Runtime.dll`에 멱등 IL 패치를 적용해 `NativeClassPtr`이 0인 프록시 클래스 해석을 수정합니다
 
 ## 멀티플레이

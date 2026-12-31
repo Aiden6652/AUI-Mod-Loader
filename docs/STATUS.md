@@ -2,7 +2,7 @@
 
 [English](STATUS.en.md) · [한국어](STATUS.ko.md)
 
-> 最近更新：2026-12-31 / R268
+> 最近更新：2026-12-31 / R269
 
 ## 测试环境
 
@@ -26,16 +26,17 @@
 | R265 | `PatchAll seq=339 ok=330`、`Chainloader startup complete`、13 次取指 fault 全自愈、256 次坏跳转重定向成功但打满上限；扩展判据覆盖 PC 页永久无 X |
 | R266 | 上限提到 4096，新增 `TryCast` / `UnboxUnsafe` 的 `NativeClassPtr` 回退补丁；真机 256 上限不再打满，抛出新的 `TryCast[Object]` 异常 |
 | R267 | R266 真机关低电量模式复测：`PatchAll seq=339 ok=330`、`Chainloader startup complete`、283/4096 次坏跳转重定向、`ArgumentException` 消失；暴露 `UnityAction`2.op_Addition` 的 null `this` NRE 与 PC 落 UDF 数据页崩溃 |
-| R268 | R267 真机复测暴露 Cecil IL 回归：`brtrue -> orig` 跳过 R266 前缀，`TryCast[Object]` `ArgumentException` 重现并触发 4096/4096 坏跳转连锁；已修注入顺序与最终 IL 栈校验，待复测 |
+| R268 | R267 真机复测暴露 Cecil IL 回归：`brtrue -> orig` 跳过 R266 前缀，`TryCast[Object]` `ArgumentException` 重现并触发 4096/4096 坏跳转连锁；已修注入顺序与最终 IL 栈校验 |
+| R269 | R268 真机 `BUILD=eb68073b3ba4`：`Error loading [NebulaLoader]` 彻底消失、`mono_runtime_invoke` 无托管异常、`PatchAll seq=339 ok=330`、`Chainloader startup complete`、`sceneLoaded` 触发 NOS 加载协程；同一 AOT `bl` 以 +0x790 步长扫过 1MB 匿名数据区 565/4096 次后 PC 落指针数据页漏网 UNKNOWN，已加 `(LR,target)` 重复确认，待复测 |
 
 ## 当前结论
 
 - BepInEx 链加载器已在真机跑通到 `Chainloader startup complete`。
 - 取指 fault 与坏跳转均可自愈；日志中没有 jetsam / `SIGKILL`，**不是 OOM**。
-- 仍未达到发布候选：R268 需要真机复测确认 `NebulaPlugin.LoadInternal` 能完成 `sceneLoaded` 注册并进入大厅。
+- 仍未达到发布候选：R269 需要真机复测确认 565 次之后的坏跳转全部被接住、游戏进入大厅。
 
 ## 下一步
 
-1. R268 真机复测：确认 `[host][R268]` banner、`[R268] 完成，patched=3`、IL 中 `brtrue` 落 R266 前缀首条、无 `Error loading [NebulaLoader]`、`PatchAll seq=339 ok=330` 之后能继续进入游戏主流程。
+1. R269 真机复测：确认 `[host][R269]` banner、`[R269] 坏跳转对确认`、无 `Error loading [NebulaLoader]`、`PatchAll seq=339 ok=330` 之后能继续进入游戏主流程并进大厅。
 2. 若仍有未覆盖的坏跳转特征，按 `[R262] 退回LR取证` 与 `[R264] LR-4直读` 现场追加判据。
 3. 与 [iceInEx](https://github.com/Aiden6652/iceInEx) 的官方 BepInEx 6 全链 iOS 移植互相印证；iceInEx 真机验收通过后，把它的加载链换进 Ice star。

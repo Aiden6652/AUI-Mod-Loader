@@ -28,7 +28,7 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **`MAP_JIT` flipping**: segments switch between `vm_protect`, `prot=0x3 max=0x7 share=0`, and other states using a window page to reduce concurrency races.
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
-## Bad-branch redirect (R260 – R268)
+## Bad-branch redirect (R260 – R269)
 
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
@@ -38,6 +38,7 @@ On device, AOT code can be hijacked and fetch instructions from zeroed or garbag
 | `pc_bad260` | PC and `pc-4` both readable and all zero; a read failure is handed to R261 instruction-fetch fault instead of hijacking valid prologues |
 | `pc_noexec265` | PC page `max_protection` lacks `VM_PROT_EXECUTE`, covering both all-zero and non-zero garbage landing pages |
 | `pc_udf267` | PC page is readable and the upper 16 bits of `*(volatile uint32_t *)PC` are 0 (ARM64 `UDF` undefined-instruction space), covering string/ASCII data pages whose `max` still includes X |
+| `r269_pair` | After the same `(LR, target)` is decoded from `LR-4` and validated ≥4 times, the pair is confirmed as a bad-branch pair; redirection then relies only on `x17==PC` + R-X `LR` + R-X target, no longer constrained by PC bytes (legitimate JIT W^X faults have scattered LRs) |
 | Zeroed stack / RW data page garbage | Supporting scene evidence |
 | `LR` in UnityFramework R-X page | Ensures `LR-4` evidence is trustworthy |
 | CPU read of `LR-4` | In chained handlers `vm_read_overwrite` on `__TEXT(share=1/prot=5)` succeeds but fills zeros; must use `*(volatile uint32_t *)(lr-4)` |
