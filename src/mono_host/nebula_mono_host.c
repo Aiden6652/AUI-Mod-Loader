@@ -2681,7 +2681,14 @@ static struct sigaction g_r158_old_bus;
 static int g_r158_chain_installed = 0;
 /* [R251] host 取指 fault 读 mono 侧窗口状态：weak 引用，同 dylib 内静态链直接解析；
    桌面 CI 不链 mono 静态库时为 NULL，自动退回 R249 策略，零链接依赖。 */
-extern int nebula_mono_wx_window_open(void) __attribute__((weak_import));
+#if defined(__APPLE__)
+#  include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+extern int nebula_mono_wx_window_open(void);
+#else
+static int nebula_mono_wx_window_open(void) { return 0; }
+#endif
 
 /* [R220] SIGBUS 页级自愈按页节流表：同一页短时间内自愈过多判定为乒乓，放弃。
    demand-zero，signal handler 内用 __sync 原语访问。 */
@@ -3343,7 +3350,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                    (等 mono disable_write 自己翻 R-X)；仅窗口已关且页确实无 X 才翻；
                    上限 512->4096；每次打点带 [R261] 便于下次定死最后漏网路径。 */
                 if (n220 <= 4096) {
-                    int win_open = nebula_mono_wx_window_open ? nebula_mono_wx_window_open() : 0;
+                    int win_open = nebula_mono_wx_window_open();
                     int waited = 0;
                     while (win_open && waited < 8192) {
                         struct timespec ts251 = {0, 100000};
