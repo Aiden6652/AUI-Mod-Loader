@@ -734,6 +734,65 @@ static void neb_r277_print_stack(const char *tag, unsigned tid,
     }
 }
 
+/* [R278] t0(Unity 主线程) PC 高频脉冲：纯 mach，每轮 1s 内 125 次 x8ms 读
+   t0 的 pc/lr/x16，统计唯一 PC 数、Mach trap 次数与最高频 PC。
+   R277 证明采样线程看到的是标准空闲栈，但单帧快照无法区分
+   「Unity 主循环仍在正常刷帧、只是 NOS logo alpha=0」与「Unity 主循环彻底停帧」。
+   R278 零行为改变、不调 il2cpp/mono、不取任何锁：若 unique_pc 高且 top1 占比低
+   → 主循环在跑帧，问题在 NOS 协程/渲染内容；若 1s 内几乎全是同一个 pc
+   → 主循环停帧，问题在 iOS 渲染/生命周期。 */
+static void neb_r278_t0_pulse(int round)
+{
+    if (!g_logfp) return;
+    thread_act_array_t ths = NULL;
+    mach_msg_type_number_t cnt = 0;
+    if (task_threads(mach_task_self(), &ths, &cnt) != KERN_SUCCESS || cnt == 0) {
+        fprintf(g_logfp, "[R278] t0 pulse round=%d task_threads失败\n", round);
+        return;
+    }
+    thread_act_t t0 = ths[0];
+    enum { N = 125 };
+    uint64_t pcs[N], lrs[N];
+    int16_t t16[N];
+    int n = 0, trap = 0;
+    for (int i = 0; i < N; i++) {
+        arm_thread_state64_t st;
+        mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(t0, ARM_THREAD_STATE64,
+                             (thread_state_t)&st, &c) == KERN_SUCCESS) {
+            pcs[n] = st.__pc; lrs[n] = st.__lr; t16[n] = (int16_t)st.__x[16];
+            if (t16[n] == -47 || t16[n] == -36 || t16[n] == -38) trap++;
+            n++;
+        }
+        usleep(8000);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)ths, cnt * sizeof(thread_act_t));
+    if (n <= 0) return;
+    /* 去重计数 + top5 */
+    uint64_t upc[N]; int ucnt[N], uniq = 0;
+    for (int i = 0; i < n; i++) {
+        int k = 0;
+        for (; k < uniq; k++) if (upc[k] == pcs[i]) break;
+        if (k < uniq) ucnt[k]++;
+        else { upc[uniq] = pcs[i]; ucnt[uniq] = 1; uniq++; }
+    }
+    fprintf(g_logfp, "[R278] t0 pulse round=%d samples=%d unique_pc=%d mach_trap=%d\n",
+            round, n, uniq, trap);
+    for (int t = 0; t < 5 && t < uniq; t++) {
+        int best = t;
+        for (int k = t + 1; k < uniq; k++) if (ucnt[k] > ucnt[best]) best = k;
+        if (best != t) {
+            uint64_t tp = upc[t]; upc[t] = upc[best]; upc[best] = tp;
+            int tc = ucnt[t]; ucnt[t] = ucnt[best]; ucnt[best] = tc;
+        }
+        uint64_t lr0 = 0;
+        for (int i = 0; i < n; i++) if (pcs[i] == upc[t]) { lr0 = lrs[i]; break; }
+        fprintf(g_logfp, "[R278]   top%d pc=0x%llx lr=0x%llx count=%d/%d\n",
+                t, (unsigned long long)upc[t], (unsigned long long)lr0, ucnt[t], n);
+    }
+    fflush(g_logfp);
+}
+
 static void *neb_r275_hang_sample(void *arg)
 {
     (void)arg;
@@ -741,6 +800,7 @@ static void *neb_r275_hang_sample(void *arg)
         if (!g_r274_restored) { usleep(500000); continue; }
         int round = (int)++g_r275_round;
         if (g_logfp) {
+            neb_r278_t0_pulse(round);
             uintptr_t tg = g_r275_target;
             fprintf(g_logfp,
                 "[R276] 卡死采样 alive round=%d target=0x%lx words=%08x/%08x/%08x/%08x/%08x\n",
@@ -6121,7 +6181,15 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
-        hlog("[host][R277] ===== R276 实证 20 字节恢复成功；深度 fp 栈采样定位恢复后全局等待死锁 =====\n"
+        hlog("[host][R278] ===== 零行为改变：新增 t0 主线程 1s PC 高频脉冲，区分「Unity 在跑帧但 NOS 黑」与「Unity 停帧」 =====\n"
+             " R277 真机已证 NOS CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator\n"
+             " + NebulaLogo 贴图 mirror-once 警告），且 Logo/文字在世界坐标正中，(0,0.2,-5) 与\n"
+             " (0,-0.28,-10)，不读 Screen.width/height，排除 iPad 尺寸把动画挤出屏幕。\n"
+             " 用户实测横竖屏无效，黑屏疑点在 logo 淡入 alpha 不推进或 PreloadManager 卡住。\n"
+             " R278 纯 mach 每轮 125x8ms 读 t0 pc/lr/x16，统计 unique_pc 与 top5：\n"
+             " unique_pc 高→主循环在刷帧，问题在 NOS 协程/渲染；几乎单一 PC→主循环停帧。\n"
+             " 保留 R276 20 字节恢复与 R277 分组 fp 栈，零跳过、零伪造、与 PC 联机一致。\n");
+                hlog("[host][R277] ===== R276 实证 20 字节恢复成功；深度 fp 栈采样定位恢复后全局等待死锁 =====\n"
              " R276 真机 BUILD=... 铁证：[R276] 恢复 target 20 字节 readback=OK，\n"
              " 坏跳转活锁消失，PatchAll 339/330 + Chainloader complete + NOS DebugTools/\n"
              " DataSaver 已启动；随后 200 轮 x2s 全线程冻结：t0 x16=-47(mach_msg2_trap)、\n"
