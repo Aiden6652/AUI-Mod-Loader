@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2027-01-01 / R278
+> Last updated: 2027-01-01 / R280
 
 ## Test environment
 
@@ -28,6 +28,7 @@
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
 | R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
 | R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
+| R280 | Upgrades R279 heartbeat/vsync probe into conditional auto-repair: case=1 rebuilds vsync driver, case=2 restores Unity frame callback; official native APIs only, no degradation, pending on-device black-screen verification |
 | R278 | Rules out iPad screen size pushing NOS animation off-screen; pure-mach t0 PC pulse (125×8ms) distinguishes running vs halted Unity frames, no behavior change, pending on-device black-screen root cause |
 | R277 | R276 on-device 20-byte restore `readback=OK`, bad-branch livelock gone, `PatchAll 339/330` + NOS `DebugTools` started, but all threads freeze in Mach trap waits; adds pure-mach grouped `(pc,lr,x16)` fp-chain deep sampling, no behavior change, pending on-device lock/port identification |
 | R276 | Uses R274's `pre4=0x9025f551=adrp x17` to restore `4B4` to `0x17ffce4b` (`b 0x1a81de0`), 20 bytes total with per-word readback, fixing the hang from R274 leaving the stub's first instruction unrestored; keeps the infinite sampler; zero skips/forgery, PC-consistent multiplayer; pending retest |
