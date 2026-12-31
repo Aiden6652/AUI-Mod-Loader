@@ -1536,6 +1536,7 @@ do_link() {
     -framework CoreFoundation \
     -framework Security \
     -framework UIKit \
+    -framework QuartzCore \
     -lobjc -lc++ -lpthread -lz -lm \
     -Wl,-U,_pthread_jit_write_protect_np \
     -Wl,-exported_symbols_list,"$OUT/export_list.txt"
