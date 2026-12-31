@@ -150,8 +150,10 @@ static void r279_report_keepalive(int ticks)
             g_r280_zero_rounds = 0;
         }
     } else {
-        /* 情况 2：vsync 正常到达主线程，但 Unity 帧回调没挂上 / Unity 处于 pause */
+        /* 情况 2：vsync 正常到达主线程，但 Unity 帧回调没挂上 / Unity 处于 pause。
+           前 6 轮（30s）每 5s 重试，之后退避到每 30s，避免 Unity 已恢复后频繁投递生命周期通知。 */
         g_r280_zero_rounds = 0;
+        if (g_r280_case2_fixes >= 6 && ticks % 300 != 0) return;
         g_r280_case2_fixes++;
         printf("[R280] case=2: vsync 已到主线程(+%d/5s)，执行 Unity 帧回调恢复 #%d\n",
                delta, g_r280_case2_fixes);
