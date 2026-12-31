@@ -1,6 +1,6 @@
 # Ice star
 
-> **当前版本：R277（2027-01-01，开发中，无发布候选）**
+> **当前版本：R278（2027-01-01，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
 > 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
@@ -30,6 +30,7 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 | R268 | 修 R267 IL 回归：null `this` 守卫的 `brtrue` 跳过 R266 `NativeClassPtr` 回退前缀导致 `TryCast[Object]` `ArgumentException` 重现；改为先插前缀再插守卫且 `brtrue` 落前缀首条，最终 IL 布局上重跑栈校验 |
 | R269 | R268 真机托管层全通（`Error loading [NebulaLoader]` 消失）；新增 `(LR,target)` 坏跳转对重复确认，同一 AOT `bl` 命中 4 次后不再依赖 PC 处字节内容，修 565 次后 PC 落指针数据页的漏网 |
 | R270 | 坏跳转收拢为 fault handler 顶部统一总处置：兼容 `x16/x17 == PC`、五选一 PC 异常证据（全 0 / `max` 无 X / 页未映射 / UDF / 已确认对）、LR 与目标不限 image、target 瞬时 W^X spin 复查；`(LR,target)` 命中 ≥2 次即确认、64 槽、确认对不受 4096 配额限制，一次堵死后续落点容貌变化 |
+| R278 | 排除「iPad 屏幕尺寸把 NOS 加载动画挤出可视区」：加载 Logos 位于世界坐标 (0,0.2,-5)/(0,-0.28,-10)，不读 Screen.width/height；R277 日志已证 CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator + NebulaLogo 贴图 mirror-once 警告），黑屏疑点在 logo alpha 淡入不推进或 PreloadManager 卡住。R278 零行为改变，纯 mach 每轮 125×8ms 读 t0 PC/LR/x16 统计 unique_pc 与 top5，区分 Unity 在跑帧与停帧；零跳过零伪造、与 PC 联机一致 |
 | R277 | R276 真机实证 20 字节 AOT 原指令恢复成功（`readback=OK`、`words` 200 轮恒定、+0x790 活锁根治，`PatchAll 339/330` + `Chainloader startup complete` + NOS `DebugTools/DataSaver` 已启动），但随后全线程冻结在 Mach trap 等待（t0 `-47=mach_msg2_trap`、38 线程 `-36=semaphore_wait_trap`、7 线程 `-38=semaphore_timedwait_trap`）；R277 零行为改变，仅按 `(pc,lr,x16)` 分组给代表线程打 AAPCS64 fp 链与栈顶字，纯 mach 安全落盘，定位主线程等待的锁/端口后再真修；零跳过零伪造、与 PC 联机一致 |
 | R276 | 补恢复 4B4 的 `adrp x17` 根治 R274 卡死：R274 真机 `pre4=0x9025f551=adrp x17` 实锤 Dobby 12 字节跳板从 `target-4`（`0x...4B4`）起（`adrp/add/br x17`），原版 `4B4=0x17ffce4b`（`b 0x1a81de0`）；R274 只恢复 `4B8~4C7` 漏掉 `4B4`，残留 `adrp x17` 污染 x17 并让走 `4B4` 的控制流滑进 `4B8` 函数序言而卡死。R276 仅在 `4B4` 确为 `adrp x17` 时一并恢复，共 20 字节逐字读回，保留 R275 无限循环全线程采样；零跳过零伪造，与 PC 加载链及联机一致 |
 | R275 | 无限循环全线程卡死采样：R274 真机恢复完整 16 字节 `readback=OK`、活锁与取指 fault 全消，但进入原 AOT 函数后整机卡死，且 `[R274] 卡死采样` 一行未出——采样线程自 boot 起 60 轮×0.5s=30s 即退出，而恢复发生在约 100s 后；R275 改无限循环、恢复后每 1s 打全线程 `pc/lr/sp/fp/x16/x17` 及 target 入口 16 字节当前值，一次抓死停在哪条指令、原字节是否被再次覆写。零跳过零伪造，与 PC 加载链及联机一致；保留 65536 上限、漂移节流与收敛诊断 |
