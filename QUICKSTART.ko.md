@@ -43,7 +43,8 @@ SideStore / Sideloadly / LiveContainer 등으로 사이드로드 설치합니다
 
 | 마커 | 의미 |
 |---|---|
-| `[host][R276]` | 현재 호스트 버전 배너 |
+| `[host][R277]` | 현재 호스트 버전 배너 |
+| `[R277] 分组` | 대기 스레드를 `(pc,lr,x16)`별 그룹화해 대표 스레드의 AAPCS64 fp 체인 + 스택 8워드 기록, 대기 락/포트 특정 |
 | `PatchAll seq=... ok=...` | BepInEx 패치 진행(R265 실기기 `seq=339 ok=330`) |
 | `Chainloader startup complete` | BepInEx 체인로더 완료 |
 | `[R261] 取指fault` | W^X 명령어 인출 fault, 페이지 플립으로 자가 복구 |
