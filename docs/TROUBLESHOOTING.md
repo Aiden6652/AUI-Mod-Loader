@@ -10,7 +10,7 @@
 
 | 标记 | 含义 | 处理 |
 |---|---|---|
-| `[host][R266]` | 宿主版本 banner | 确认测的是当前包 |
+| `[host][R277]` | 宿主版本 banner | 确认测的是当前包 |
 | `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
 | `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | W^X 页无 X 导致取指异常 | 由页翻转自愈，数量少属正常 |
