@@ -2,7 +2,7 @@
 
 [English](STATUS.en.md) · [한국어](STATUS.ko.md)
 
-> 最近更新：2027-01-01 / R276
+> 最近更新：2027-01-01 / R277
 
 ## 测试环境
 
@@ -28,6 +28,7 @@
 | R267 | R266 真机关低电量模式复测：`PatchAll seq=339 ok=330`、`Chainloader startup complete`、283/4096 次坏跳转重定向、`ArgumentException` 消失；暴露 `UnityAction`2.op_Addition` 的 null `this` NRE 与 PC 落 UDF 数据页崩溃 |
 | R268 | R267 真机复测暴露 Cecil IL 回归：`brtrue -> orig` 跳过 R266 前缀，`TryCast[Object]` `ArgumentException` 重现并触发 4096/4096 坏跳转连锁；已修注入顺序与最终 IL 栈校验 |
 | R269 | R268 真机 `BUILD=eb68073b3ba4`：`Error loading [NebulaLoader]` 彻底消失、`mono_runtime_invoke` 无托管异常、`PatchAll seq=339 ok=330`、`Chainloader startup complete`、`sceneLoaded` 触发 NOS 加载协程；同一 AOT `bl` 以 +0x790 步长扫过 1MB 匿名数据区 565/4096 次后 PC 落指针数据页漏网 UNKNOWN，已加 `(LR,target)` 重复确认，待复测 |
+| R277 | R276 真机 20 字节恢复 `readback=OK`、坏跳转活锁根治、`PatchAll 339/330` + NOS `DebugTools` 已启动，但全线程冻结在 Mach trap 等待；新增按 `(pc,lr,x16)` 分组的纯 mach fp 栈深度采样，零行为改变，待真机定位等待锁/端口 |
 | R276 | 按 R274 真机 `pre4=0x9025f551=adrp x17` 实锤补恢复 `4B4` 的 `0x17ffce4b`（`b 0x1a81de0`），共 20 字节逐字读回，修 R274 漏恢复 hook 桩首条导致的卡死；保留无限循环全线程采样；零跳过零伪造、与 PC 联机一致；待真机复测 |
 | R275 | 修 R274 卡死采样线程 60 轮×0.5s=30s 提前过期：改无限循环、恢复后每 1s 打全线程 `pc/lr/sp/fp/x16/x17` 与 target 入口当前 16 字节，定位原 AOT 函数内停住的具体指令及原字节是否被再覆写；零跳过零伪造、与 PC 联机一致；待真机复测 |
 | R274 | 按 IPA `0x1a8e4b8` 原字节恢复完整 16 字节 AOT 入口（逐条读回校验），修 R273 只恢复前 8 字节残留的 hook 桩尾；恢复后置位，后台纯 mach 线程每 2s 打全线程 `pc/lr/sp/x16/x17` 定位卡死；零跳过零伪造、与 PC 联机一致；保留 65536 上限、漂移节流与收敛诊断，待真机复测 |
@@ -36,10 +37,10 @@
 
 - BepInEx 链加载器已在真机跑通到 `Chainloader startup complete`。
 - 取指 fault 与坏跳转均可自愈；日志中没有 jetsam / `SIGKILL`，**不是 OOM**。
-- 仍未达到发布候选：R274 真机 `pre4=0x9025f551`（`adrp x17`）证明 12 字节 hook 桩从 `4B4` 起，R274 漏恢复 `4B4`；R276 已补齐 20 字节恢复并保留无限循环全线程采样，待真机确认进大厅。
+- 仍未达到发布候选：R274 真机 `pre4=0x9025f551`（`adrp x17`）证明 12 字节 hook 桩从 `4B4` 起，R274 漏恢复 `4B4`；R276 已补齐 20 字节恢复并保留无限循环全线程采样，R276 真机 20 字节恢复成功、活锁根治，R277 分组 fp 栈采样定位恢复后全局等待死锁，待真机复测。
 
 ## 下一步
 
-1. R276 真机复测：确认 `[host][R276]` banner 与 `[R276] 恢复 target 完整 20 字节 AOT 原指令 ... readback=OK`（`adrp17=1`）；若不卡死确认进大厅、无 GB 级日志、联机与 PC 一致；若仍卡死发 `[R276] 卡死采样 alive` 全线程现场及 target-4 起 5 字当前值。
+1. R277 真机复测：确认 `[R277] 分组` 行与 t0 主线程 `fp#` 调用路径，据此判定主线程在等哪把锁/哪个 Mach 端口；若仍卡死发完整 `nebula_host.txt` 与 `nebula_trace.txt`。
 2. 若仍有未覆盖的坏跳转特征，按 `[R270] 坏跳转退回LR` 与 `PC_CTX` / `LR-4` 现场追加判据。
 3. 与 [iceInEx](https://github.com/Aiden6652/iceInEx) 的官方 BepInEx 6 全链 iOS 移植互相印证；iceInEx 真机验收通过后，把它的加载链换进 Ice star。
