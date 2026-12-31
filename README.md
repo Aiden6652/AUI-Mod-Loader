@@ -1,6 +1,6 @@
 # Ice star
 
-> **当前版本：R280（2027-01-01，开发中，无发布候选）**
+> **当前版本：R281（2027-01-01，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
 > 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
@@ -30,6 +30,7 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 | R268 | 修 R267 IL 回归：null `this` 守卫的 `brtrue` 跳过 R266 `NativeClassPtr` 回退前缀导致 `TryCast[Object]` `ArgumentException` 重现；改为先插前缀再插守卫且 `brtrue` 落前缀首条，最终 IL 布局上重跑栈校验 |
 | R269 | R268 真机托管层全通（`Error loading [NebulaLoader]` 消失）；新增 `(LR,target)` 坏跳转对重复确认，同一 AOT `bl` 命中 4 次后不再依赖 PC 处字节内容，修 565 次后 PC 落指针数据页的漏网 |
 | R270 | 坏跳转收拢为 fault handler 顶部统一总处置：兼容 `x16/x17 == PC`、五选一 PC 异常证据（全 0 / `max` 无 X / 页未映射 / UDF / 已确认对）、LR 与目标不限 image、target 瞬时 W^X spin 复查；`(LR,target)` 命中 ≥2 次即确认、64 槽、确认对不受 4096 配额限制，一次堵死后续落点容貌变化 |
+| R281 | R280 真机证实 vsync 120Hz 正常到主线程（`dl_delta=600/5s`、`kCFRunLoopDefaultMode`，case=1 零命中），但 `UnityPause(0)` 调用行 0 次 → `dlsym(RTLD_DEFAULT)` 取不到 UnityFramework 符号，case=2 实际未真修；同时确认 Innersloth 动画在加载链接管前由原版 `SplashManager` 播放，`LoadPatch.Prefix return false` 接管后在 `CoLoadNebula` 首帧创建 `NebulaLogo`、靠 `Time.deltaTime` 淡入，主循环停帧即纯黑（非尺寸）。R281 改为 `dlopen` 已加载 `UnityFramework` 再 `dlsym` 取 `UnityPause`/`UnitySetFrameRate`，并 KVC 直检/恢复 `UnityAppController._displayLink` + 直调 `applicationDidBecomeActive:`；零跳过零伪造、与 PC 联机一致 |
 | R280 | R278 实证 Unity 主线程 318 轮停帧后，R279 引入主队列 100ms 心跳与 CADisplayLink vsync 探针；R280 直接加条件自动修：**if vsync 连续 2 轮未到主线程（case=1）** → 重建 CADisplayLink(Common+Default)、`idleTimerDisabled=YES`、`setNeedsLayout`、唤醒主 runloop；**else vsync 已到主线程（case=2）** → `UnityPause(0)`、`UnitySetFrameRate(-1,-1)`、投递 `UIApplicationDidBecomeActiveNotification` 让 UnityAppController 重挂 display link（前 30s 每 5s，之后退避每 30s）。全部官方原生 API，零跳过零伪造、与 PC 联机一致，品牌页实体与署名不动 |
 | R278 | 排除「iPad 屏幕尺寸把 NOS 加载动画挤出可视区」：加载 Logos 位于世界坐标 (0,0.2,-5)/(0,-0.28,-10)，不读 Screen.width/height；R277 日志已证 CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator + NebulaLogo 贴图 mirror-once 警告），黑屏疑点在 logo alpha 淡入不推进或 PreloadManager 卡住。R278 零行为改变，纯 mach 每轮 125×8ms 读 t0 PC/LR/x16 统计 unique_pc 与 top5，区分 Unity 在跑帧与停帧；零跳过零伪造、与 PC 联机一致 |
 | R277 | R276 真机实证 20 字节 AOT 原指令恢复成功（`readback=OK`、`words` 200 轮恒定、+0x790 活锁根治，`PatchAll 339/330` + `Chainloader startup complete` + NOS `DebugTools/DataSaver` 已启动），但随后全线程冻结在 Mach trap 等待（t0 `-47=mach_msg2_trap`、38 线程 `-36=semaphore_wait_trap`、7 线程 `-38=semaphore_timedwait_trap`）；R277 零行为改变，仅按 `(pc,lr,x16)` 分组给代表线程打 AAPCS64 fp 链与栈顶字，纯 mach 安全落盘，定位主线程等待的锁/端口后再真修；零跳过零伪造、与 PC 联机一致 |
