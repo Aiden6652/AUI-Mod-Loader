@@ -10,7 +10,8 @@
 
 | Marker | Meaning | Action |
 |---|---|---|
-| `[host][R277]` | Host version banner | Confirm you are testing the current build |
+| `[host][R278]` | Host version banner | Confirm you are testing the current build |
+| `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx patch progress reached the end | Normal |
 | `Chainloader startup complete` | BepInEx chainloader finished | Normal |
 | `[R261] 取指fault ... prot=0x3 max=0x7` | Instruction fetch on a non-executable W^X page | Self-healed by page flip; low counts are normal |
