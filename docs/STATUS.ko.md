@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [English](STATUS.en.md)
 
-> 최종 업데이트: 2027-01-01 / R276
+> 최종 업데이트: 2027-01-01 / R277
 
 ## 테스트 환경
 
@@ -28,6 +28,7 @@
 | R267 | 실기기 재검증(저전력 모드 꺼짐): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 잘못된 분기 283/4096회 리디렉트, `ArgumentException` 해소; `UnityAction`2.op_Addition`의 null `this` NRE와 PC의 UDF 데이터 페이지 낙착 노출 |
 | R268 | R267 실기기 재검증에서 Cecil IL 회귀 노출: `brtrue -> orig`가 R266 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException` 재발 및 4096/4096 잘못된 분기 연쇄 발생; 삽입 순서와 최종 IL 스택 검증 수정 |
 | R269 | R268 실기기 `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` 완전 소멸, `mono_runtime_invoke` 관리 예외 없음, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded`가 NOS 코루틴 구동; 동일 AOT `bl`이 +0x790 간격으로 1MB 익명 데이터 영역을 565/4096회 훑은 뒤 PC가 포인터 데이터 페이지에 낙착해 UNKNOWN, `(LR,target)` 반복 확인 추가 후 재검증 대기 |
+| R277 | R276 실기기 20바이트 복원 `readback=OK`, 배드 분기 라이브락 해소, `PatchAll 339/330` + NOS `DebugTools` 기동 후 모든 스레드가 Mach trap 대기에서 정지; `(pc,lr,x16)` 그룹별 순수 mach fp 체인 심화 샘플 추가, 동작 변경 0, 실기기 락/포트 특정 대기 |
 | R276 | R274 `pre4=0x9025f551=adrp x17` 실증으로 `4B4`를 `0x17ffce4b`(`b 0x1a81de0`)로 보조 복원(총 20바이트 워드별 검증), R274가 스텁 첫 명령을 복원하지 않아 발생한 정지 수정; 무한 샘플러 유지; 건너뜀·위조 0, PC와 완전 동일; 실기기 재검증 대기 |
 | R275 | R274 정지 샘플러 60×0.5s=30s 조기 종료 수정: 무한 루프로 복원 후 1초마다 전 스레드 `pc/lr/sp/fp/x16/x17` 및 target 현재 16바이트 기록, 정지 명령과 재덮어쓰기 여부 특정; 건너뜀·위조 0, PC와 완전 동일; 실기기 재검증 대기 |
 | R274 | IPA `0x1a8e4b8` 원본으로 AOT 진입점 전체 16바이트 복원(워드별 읽기 검증), R273의 8바이트 복원이 남긴 hook 꼬리 수정; 복원 후 순수 mach 스레드가 2초마다 전 스레드 `pc/lr/sp/x16/x17` 기록해 정지 위치 특정; 건너뜀·위조 0, PC와 멀티플레이 동일; 65536 상한·표류 절전·수렴 진단 유지, 실기기 재검증 대기 |
@@ -36,10 +37,10 @@
 
 - BepInEx 체인로더가 실기기에서 `Chainloader startup complete`까지 실행됩니다.
 - 명령어 인출 fault와 잘못된 분기는 모두 자가 복구됩니다. 로그에 jetsam / `SIGKILL`이 없으며 **OOM이 아닙니다**.
-- 아직 배포 후보가 아닙니다. R274 실기기 `pre4=0x9025f551`(`adrp x17`)로 12바이트 hook 스텁이 `4B4`에서 시작하며 R274가 이를 복원하지 않았음이 확정됨; R276이 20바이트 복원을 완료하고 무한 샘플러를 유지, 실기기 로비 진입 확인 대기 중입니다.
+- 아직 배포 후보가 아닙니다. R274 실기기 `pre4=0x9025f551`(`adrp x17`)로 12바이트 hook 스텁이 `4B4`에서 시작하며 R274가 이를 복원하지 않았음이 확정됨; R276이 20바이트 복원을 완료하고 무한 샘플러를 유지, R276 실기기 20바이트 복원 성공 및 라이브락 해소, R277 그룹별 fp 스택 샘플로 복원 후 전역 대기 교착 위치 특정, 실기기 재검증 대기.
 
 ## 다음 단계
 
-1. R276 실기기 재검증: `[host][R276]` 배너 및 `[R276] 20바이트 원본 복원 ... readback=OK`(`adrp17=1`) 확인; 정지 시 `[R276] 정지 샘플 alive` 전 스레드 덤프와 `target-4`부터 5워드 전송; 정지 없으면 로비 진입·GB급 로그 부재·PC와 동일한 멀티플레이 확인
+1. R277 실기기 재검증: `[R277] 分组` 그룹과 t0 메인 스레드 `fp#` 경로로 대기 중인 락/Mach 포트를 특정; 정지 시 전체 `nebula_host.txt`, `nebula_trace.txt` 전송
 2. 누락된 잘못된 분기 패턴이 있으면 `[R270] 坏跳转退回LR`, `PC_CTX` 및 `LR-4` 현장 증거로 판정 기준 확장
 3. 공식 BepInEx 6 전체 체인의 iOS 네이티브 포트인 [iceInEx](https://github.com/Aiden6652/iceInEx)와 상호 검증 후, iceInEx 실기기 통과 시 Ice star의 로드 체인을 교체
