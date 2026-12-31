@@ -28,7 +28,7 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 - **`MAP_JIT` 翻转**：`.text` / `.data` 段在 `vm_protect`、`prot=0x3 max=0x7 share=0` 等状态间切换，使用窗口页降低并发竞态。
 - **处理器兜底**：取指 fault 时按页属性判断是否需要翻回 RX，上限 4096 次；每次打印 `[R261] 取指fault` 便于定死漏网路径。
 
-## 坏跳转总处置（R260 – R273）
+## 坏跳转总处置（R260 – R274）
 
 真机中 AOT 代码会被间接劫持，跳到全 0 或垃圾数据页取指。判据逐步收敛为：
 
@@ -39,7 +39,7 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 | `pc_noexec265` | PC 所在页 `max_protection` 无 `VM_PROT_EXECUTE`，覆盖全 0 与含垃圾数据的非全 0 落点 |
 | `pc_udf267` | PC 页可读且 `*(volatile uint32_t *)PC` 高 16 位为 0（ARM64 `UDF` 未定义指令空间），覆盖落在 ASCII/字符串数据页、但页 `max` 含 X 的坏跳转 |
 | `r269_pair`（R270 扩至 64 槽） | 同一 `(LR, target)` 命中 ≥2 次即确认坏跳转对，已确认对永不淘汰；合法 JIT W^X 取指 fault 的 `x16/x17` 不等于 PC，不触发 |
-| 恢复被覆写 AOT 入口 + 等价重定向（R273） | 仅当同时命中 `bl=0x94011ea4` 与目标入口 `add x17,x17,#imm; br x17` 坏跳板时，按已反汇编核对的 IPA 原 8 字节（`stp x20,x19 / stp x29,x30`）用 dual-map RW 别名写回并读回校验 + icache flush，handler 内零文件 I/O/零 malloc；随后只把 PC 改成 `LR-4` 解出的真实 `bl` 目标，LR/sp/寄存器全部不动、绝不退回 LR 跳过 AOT 调用，保证与 PC 加载链及联机状态逐指令一致；保留全局 65536 上限、PC 漂移节流与收敛诊断 |
+| 恢复完整 16 字节 AOT 入口 + 等价重定向 + 卡死采样（R274） | 仅当同时命中 `bl=0x94011ea4` 与目标入口 `add x17,x17,#imm; br x17` 坏跳板时，按已反汇编核对的 IPA `0x1a8e4b8` 原 16 字节（`a9be4ff4 / a9017bfd / 910043fd / aa0003f3`）用 dual-map RW 别名写回并逐条读回校验 + icache flush，修 R273 只恢复前 8 字节残留的 hook 桩尾；随后只把 PC 改成 `LR-4` 解出的真实 `bl` 目标，LR/sp/寄存器全部不动、绝不退回 LR 跳过 AOT 调用，保证与 PC 加载链及联机状态逐指令一致；恢复后置位触发纯 mach 后台线程每 2s 打全线程 `pc/lr/sp/x16/x17`（不 attach mono/不调 dladdr，死锁也能落盘）；保留全局 65536 上限、PC 漂移节流与收敛诊断 |
 | `pc_unmapped270` / `target spin`（R270） | PC 页未映射也认定跳飞；LR 与目标不限 image/共享属性，仅要求 R-X 且目标指令非全 0/UDF；目标瞬时落在 W^X 窗口时 spin 512×100µs 复查，仅在解码或目标持久失败时退回 LR |
 | 栈页全 0 / RW 数据页垃圾 | 辅助现场特征 |
 | `LR` 在 UnityFramework R-X 页 | 保证可从 `LR-4` 取证 |

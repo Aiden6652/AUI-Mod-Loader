@@ -684,12 +684,61 @@ static void *watchdog_thread(void *arg) {
     return NULL;
 }
 
+/* [R274] AOT 入口恢复标志：R273 恢复成功置 1，触发全线程现场采样。 */
+static volatile sig_atomic_t g_r274_restored = 0;
+
+/* [R274] 卡死现场采样：纯 mach task_threads + thread_get_state，每 2s 打所有线程
+   pc/lr/sp/x16/x17。不 attach mono、不取 dyld/malloc 锁、不调 dladdr，
+   即使整机死锁或 dyld 锁被占也能落盘，直接定位停在哪条指令。 */
+static void *neb_r274_hang_sample(void *arg)
+{
+    (void)arg;
+    for (int round = 0; round < 60; round++) {
+        if (!g_r274_restored) { usleep(500000); continue; }
+        if (g_logfp) {
+            thread_act_array_t ths = NULL;
+            mach_msg_type_number_t cnt = 0;
+            kern_return_t kr = task_threads(mach_task_self(), &ths, &cnt);
+            if (kr == KERN_SUCCESS) {
+                fprintf(g_logfp, "[R274] 卡死采样 round=%d threads=%u\n",
+                        round, (unsigned)cnt);
+                for (mach_msg_type_number_t i = 0; i < cnt; i++) {
+                    arm_thread_state64_t st;
+                    mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+                    kern_return_t kr2 = thread_get_state(ths[i], ARM_THREAD_STATE64,
+                                                        (thread_state_t)&st, &c);
+                    if (kr2 == KERN_SUCCESS) {
+                        fprintf(g_logfp,
+                            "[R274]   t%u: pc=0x%llx lr=0x%llx sp=0x%llx x16=0x%llx x17=0x%llx\n",
+                            (unsigned)i,
+                            (unsigned long long)st.__pc, (unsigned long long)st.__lr,
+                            (unsigned long long)st.__sp,
+                            (unsigned long long)st.__x[16],
+                            (unsigned long long)st.__x[17]);
+                    }
+                }
+                vm_deallocate(mach_task_self(), (vm_address_t)ths,
+                              cnt * sizeof(thread_act_t));
+                fflush(g_logfp);
+            } else {
+                fprintf(g_logfp, "[R274] 卡死采样 round=%d task_threads失败 kr=%d\n",
+                        round, (int)kr);
+                fflush(g_logfp);
+            }
+        }
+        usleep(2000000);
+    }
+    return NULL;
+}
+
 static void start_watchdog(void) {
     static int started = 0;
     if (started) return;   // 幂等：boot_thread 已启动，nebula_mono_init 再调不重复起线程
     started = 1;
     pthread_t t;
     if (pthread_create(&t, NULL, watchdog_thread, NULL) == 0) pthread_detach(t);
+    pthread_t ts;
+    if (pthread_create(&ts, NULL, neb_r274_hang_sample, NULL) == 0) pthread_detach(ts);
 }
 
 // ---------------------------------------------------------------- 路径与 boot
@@ -3087,6 +3136,18 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                         volatile uint32_t *w273 =
                                             (volatile uint32_t *)(ali273 +
                                                 (target270 - page273));
+                                        /* [R274] R273 只恢复前 8 字节后整机卡死：
+                                           Dobby 这类 inline hook 常覆盖 12~16 字节，
+                                           第 3/4 条(target+8/+12)仍可能残留桩尾，
+                                           执行完恢复的 stp/stp 后落进坏尾指令而死锁。
+                                           按 IPA __TEXT,__text 0x1a8e4b8 原字节恢复
+                                           完整 16 字节，逐条读回核对；同时记录前 4 字节。 */
+                                        uint32_t pre4_274 = *(volatile uint32_t *)(target270 - 4);
+                                        uint32_t old2_274 = w273[2], old3_274 = w273[3];
+                                        uint32_t orig2_274 = 0x910043fdu; /* add x29,sp,#0x10 */
+                                        uint32_t orig3_274 = 0xaa0003f3u; /* mov x19,x0 */
+                                        if (old2_274 != orig2_274) w273[2] = orig2_274;
+                                        if (old3_274 != orig3_274) w273[3] = orig3_274;
                                         w273[0] = orig0_273;
                                         w273[1] = orig1_273;
                                         sys_icache_invalidate((void *)ali273,
@@ -3095,15 +3156,19 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                                               (size_t)ps273);
                                         int ok273 =
                                             *(volatile uint32_t *)target270 == orig0_273 &&
-                                            *(volatile uint32_t *)(target270 + 4) == orig1_273;
+                                            *(volatile uint32_t *)(target270 + 4) == orig1_273 &&
+                                            *(volatile uint32_t *)(target270 + 8) == orig2_274 &&
+                                            *(volatile uint32_t *)(target270 + 12) == orig3_274;
+                                        g_r274_restored = 1;
                                         if (g_logfp) {
                                             fprintf(g_logfp,
-                                                "[R273] 恢复 target 入口原 AOT 指令 "
-                                                "target=0x%lx bad=%08x/%08x -> "
-                                                "orig=%08x/%08x src=%s readback=%s hits=%d\n",
-                                                (unsigned long)target270, t0_273, t1_273,
-                                                orig0_273, orig1_273, src_273,
-                                                ok273 ? "OK" : "NG", hits270);
+                                                "[R274] 恢复 target 完整 16 字节 AOT 原指令 "
+                                                "target=0x%lx pre4=%08x bad=%08x/%08x/%08x/%08x -> "
+                                                "orig=%08x/%08x/%08x/%08x src=%s readback=%s hits=%d\n",
+                                                (unsigned long)target270, pre4_274,
+                                                t0_273, t1_273, old2_274, old3_274,
+                                                orig0_273, orig1_273, orig2_274, orig3_274,
+                                                src_273, ok273 ? "OK" : "NG", hits270);
                                             fflush(g_logfp);
                                         }
                                     }
@@ -5941,6 +6006,14 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R274] ===== 恢复完整 16 字节 AOT 入口 + 全线程卡死现场采样 =====\n"
+             " R273 真机 BUILD=2ab74b8a3beb: readback=OK，+0x790 活锁与取指 fault\n"
+             " 彻底消失，但重定向进原 AOT 函数后整机卡死(无崩溃无后续日志)。\n"
+             " R274 两处收口：①按 IPA 0x1a8e4b8 原字节恢复完整 16 字节(a9be4ff4/\n"
+             " a9017bfd/910043fd/aa0003f3)，修 R273 只恢复前 8 字节残留的 hook 桩尾；\n"
+             " ②恢复后置位，后台纯 mach 采样线程每 2s 打全线程 pc/lr/sp/x16/x17，\n"
+             " 不 attach mono/不调 dladdr，死锁也能落盘定位。零跳过零伪造，与 PC 一致。\n"
+             " 0降级, 不碰 IPA/模组dll/PC 原生联机。\n");
         hlog("[host][R273] ===== 恢复被覆盖的 AOT 入口：根治 +0x790 活锁，等价 PC 加载 =====\n"
              " R272 真机 BUILD=7913d288816c: pc_back 写回成功，但 target=0x11250a4b8\n"
              " 真机入口内存是 add x17,x17,#0x790; br x17 (911e4231/d61f0220)，与 IPA\n"

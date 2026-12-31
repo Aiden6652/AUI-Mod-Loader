@@ -43,12 +43,13 @@ Host logs go to syslog and to log files under `Documents/` on the device. Key ma
 
 | Marker | Meaning |
 |---|---|
-| `[host][R273]` | Current host version banner |
+| `[host][R274]` | Current host version banner |
 | `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |
 | `Chainloader startup complete` | BepInEx chainloader finished |
 | `[R261] 取指fault` | W^X instruction-fetch fault, self-healed by page flip |
 | `[R270] 坏跳转重定向` / `[R264] LR-4直读` | Bad AOT branch redirected to the real target |
-| `[R273] 坏跳转对确认` / `[R273] 收敛诊断` | Equivalent redirect to real AOT target (no skips), `pc_back` write-back and target machine-code evidence |
+| `[R274] ... 16 字节 AOT 原指令` | Full 16-byte entry restored from IPA bytes; with `readback=OK` the real AOT function executes (no skip) |
+| `[R274] 卡死采样` | After restore, dumps all threads' `pc/lr/sp/x16/x17` every 2s to locate a hang |
 | `[R268]` Cecil patch log | `TryCast` / `Cast` / `UnboxUnsafe` null-`this` guard + `NativeClassPtr` fallback active |
 
 Instruction-fetch faults and bad-branch log lines by themselves do not mean a crash. See [Logs and troubleshooting](docs/TROUBLESHOOTING.en.md).

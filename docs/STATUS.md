@@ -2,7 +2,7 @@
 
 [English](STATUS.en.md) · [한국어](STATUS.ko.md)
 
-> 最近更新：2026-12-31 / R273
+> 最近更新：2026-12-31 / R274
 
 ## 测试环境
 
@@ -28,16 +28,16 @@
 | R267 | R266 真机关低电量模式复测：`PatchAll seq=339 ok=330`、`Chainloader startup complete`、283/4096 次坏跳转重定向、`ArgumentException` 消失；暴露 `UnityAction`2.op_Addition` 的 null `this` NRE 与 PC 落 UDF 数据页崩溃 |
 | R268 | R267 真机复测暴露 Cecil IL 回归：`brtrue -> orig` 跳过 R266 前缀，`TryCast[Object]` `ArgumentException` 重现并触发 4096/4096 坏跳转连锁；已修注入顺序与最终 IL 栈校验 |
 | R269 | R268 真机 `BUILD=eb68073b3ba4`：`Error loading [NebulaLoader]` 彻底消失、`mono_runtime_invoke` 无托管异常、`PatchAll seq=339 ok=330`、`Chainloader startup complete`、`sceneLoaded` 触发 NOS 加载协程；同一 AOT `bl` 以 +0x790 步长扫过 1MB 匿名数据区 565/4096 次后 PC 落指针数据页漏网 UNKNOWN，已加 `(LR,target)` 重复确认，待复测 |
-| R273 | 确认瞬间按 IPA 原字节恢复被覆写的 target 入口 8 字节（dual-map + 读回校验 + icache flush），再等价重定向真执行原 AOT 函数；零跳过零伪造、与 PC 联机一致；保留 65536 上限、漂移节流与收敛诊断，待真机复测 |
+| R274 | 按 IPA `0x1a8e4b8` 原字节恢复完整 16 字节 AOT 入口（逐条读回校验），修 R273 只恢复前 8 字节残留的 hook 桩尾；恢复后置位，后台纯 mach 线程每 2s 打全线程 `pc/lr/sp/x16/x17` 定位卡死；零跳过零伪造、与 PC 联机一致；保留 65536 上限、漂移节流与收敛诊断，待真机复测 |
 
 ## 当前结论
 
 - BepInEx 链加载器已在真机跑通到 `Chainloader startup complete`。
 - 取指 fault 与坏跳转均可自愈；日志中没有 jetsam / `SIGKILL`，**不是 OOM**。
-- 仍未达到发布候选：R273 需要真机复测确认 `[R273] 恢复 target 入口原 AOT 指令 ... readback=OK`、活锁消失且不跳过任何 AOT 调用，继续推进进大厅。
+- 仍未达到发布候选：R273 真机已确认活锁消失但恢复后整机卡死；R274 需复测确认 `[R274] 恢复 target 完整 16 字节 AOT 原指令 ... readback=OK`，若仍卡死由 `[R274] 卡死采样` 定位停在哪条指令。
 
 ## 下一步
 
-1. R273 真机复测：确认 `[host][R273]` banner、`[R273] 恢复 target 入口原 AOT 指令 ... readback=OK`，坏跳转不再循环、无 GB 级日志，游戏进大厅且联机与 PC 一致。
+1. R274 真机复测：确认 `[host][R274]` banner、`[R274] 恢复 target 完整 16 字节 AOT 原指令 ... readback=OK`，坏跳转不再循环、无卡死、无 GB 级日志，游戏进大厅且联机与 PC 一致；若卡死发 `[R274] 卡死采样` 全线程现场。
 2. 若仍有未覆盖的坏跳转特征，按 `[R270] 坏跳转退回LR` 与 `PC_CTX` / `LR-4` 现场追加判据。
 3. 与 [iceInEx](https://github.com/Aiden6652/iceInEx) 的官方 BepInEx 6 全链 iOS 移植互相印证；iceInEx 真机验收通过后，把它的加载链换进 Ice star。

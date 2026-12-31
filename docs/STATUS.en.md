@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2026-12-31 / R273
+> Last updated: 2026-12-31 / R274
 
 ## Test environment
 
@@ -28,16 +28,16 @@
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
 | R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
 | R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
-| R273 | On confirmation, restores the overwritten 8-byte target entry from verified IPA bytes (dual-map + readback + icache flush), then equivalent-redirects into the real AOT function; zero skips/forgery, PC-consistent multiplayer; retains 65536 cap, drift throttling and convergence diagnostics; pending retest |
+| R274 | Restores the full 16-byte AOT entry from IPA `0x1a8e4b8` with per-word readback, fixing residual hook stub tails left by R273's 8-byte restore; after restore, a pure-mach background thread dumps all threads' `pc/lr/sp/x16/x17` every 2s to locate hangs; zero skips/forgery, PC-consistent multiplayer; retains 65536 cap, drift throttling and convergence diagnostics; pending retest |
 
 ## Current conclusion
 
 - The BepInEx chainloader runs on device up to `Chainloader startup complete`.
 - Instruction-fetch faults and bad branches all self-heal; no jetsam / `SIGKILL` in the logs — **not OOM**.
-- Still not a release candidate: R273 needs an on-device retest to confirm `[R273] ... readback=OK`, livelock elimination and continued startup into the lobby without skipping any AOT call.
+- Still not a release candidate: R273 on-device confirmed the livelock is gone but hung after restore; R274 needs a retest to confirm `[R274] ... readback=OK`, and if it still hangs `[R274] 卡死采样` will pinpoint the exact instruction.
 
 ## Next steps
 
-1. R273 on-device retest: confirm `[host][R273]` banner, `[R273] 恢复 target 入口原 AOT 指令 ... readback=OK`, no recurring bad-branch loop, no GB-scale logs, lobby entry and PC-consistent multiplayer.
+1. R274 on-device retest: confirm `[host][R274]` banner, `[R274] ... readback=OK`, no recurring bad-branch loop, no hang, no GB-scale logs, lobby entry and PC-consistent multiplayer; if it hangs, send `[R274] 卡死采样` all-thread dump.
 2. If uncovered bad-branch patterns remain, extend criteria using `[R270] 坏跳转退回LR`, `PC_CTX` and `LR-4` evidence.
 3. Cross-check with [iceInEx](https://github.com/Aiden6652/iceInEx), the native iOS port of the official full BepInEx 6 chain; once iceInEx passes on-device verification, replace Ice star's load chain with it.

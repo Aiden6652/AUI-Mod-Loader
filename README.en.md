@@ -1,6 +1,6 @@
 # Ice star
 
-> **Current version: R273 (2026-12-31, in development, no release candidate)**
+> **Current version: R274 (2026-12-31, in development, no release candidate)**
 > Injects a single dylib on iOS to load the BepInEx 6 managed chain and HarmonyX mods for an AOT IL2CPP game.
 > No IPA rewriting, no mod DLL changes, no changes to PC native multiplayer.
 
@@ -30,7 +30,7 @@ Test device: iPad16,3 / iOS 18.6 / M4, JIT enabled.
 | R268 | Fixed the R267 IL regression: the null-`this` guard `brtrue` jumped past the R266 `NativeClassPtr` fallback prefix, restoring `TryCast[Object]` `ArgumentException`; prefix is now emitted before the guard and `brtrue` lands on the prefix entry, with stack verification on the final IL layout |
 | R269 | R268 on-device managed layer fully clean (`Error loading [NebulaLoader]` gone); added `(LR,target)` bad-branch pair confirmation so after 4 hits redirection no longer depends on PC instruction bytes, fixing the leak at PC landing on pointer data after 565 redirects |
 | R270 | Unified bad-branch dispatch at the top of the fault handler: accepts `x16/x17 == PC`, five PC anomaly signals (all-zero / `max` without X / unmapped / UDF / confirmed pair), no image restriction on LR or target, and spin recheck when the target is transiently in a W^X window; `(LR,target)` confirmed at ≥2 hits, 64 slots, confirmed pairs exempt from the 4096 cap |
-| R273 | Restores the overwritten AOT entry to root-fix the `+0x790` livelock: diagnostics proved the on-device target entry memory was overwritten with `add x17,x17,#0x790; br x17` (vs IPA original `stp x20,x19 / stp x29,x30`), so equivalent redirects made x17 grow by 0x790 and fault on stack-page fetch; on confirmation, restores those 8 bytes from verified IPA bytes (dual-map alias write + readback + icache flush) and then executes the real AOT function; zero skips/forgery, load path and multiplayer state identical to PC; retains livelock cap, drift throttling and convergence diagnostics |
+| R274 | Restores the full 16-byte AOT entry + all-thread hang sampling: R273 restored the first 8 bytes with `readback=OK` and eliminated the livelock and fetch faults, but the device then hung with no further logs; R274 restores all 16 bytes from IPA `0x1a8e4b8` (`a9be4ff4 / a9017bfd / 910043fd / aa0003f3`, per-word readback), fixing residual inline-hook stub tails; on restore, a pure-mach background sampler dumps every thread's `pc/lr/sp/x16/x17` every 2s (no mono attach, no dladdr, works even under deadlock); zero skips/forgery, PC-consistent multiplayer; retains 65536 cap, drift throttling and convergence diagnostics |
 
 **Diagnosis**: instruction-fetch faults and bad-branch redirects in the log are self-healing runtime exceptions. There is no jetsam and no `SIGKILL` — **this is not OOM**. There is still no release candidate; CI artifacts are for debugging only.
 
