@@ -20,6 +20,7 @@ using Mono.Cecil.Cil;
 class Program
 {
     const string TAG = "[R283-M]";
+    const string PUMP_TAG = "[R288-M]";
     static MethodReference writeLine;
 
     static bool Already(MethodDefinition m)
@@ -103,6 +104,7 @@ class Program
                     pop = 3; push = 0; break;
                 case Code.Initobj: pop = 1; break;
                 case Code.Shl: case Code.Add: case Code.Sub: case Code.Mul: case Code.Div:
+                case Code.Rem: case Code.Rem_Un:
                 case Code.And: case Code.Or: case Code.Xor:
                 case Code.Ldelem_Ref: case Code.Ldelem_I4: case Code.Ldelem_Any:
                     pop = 2; push = 1; break;
@@ -113,6 +115,7 @@ class Program
                 }
                 case Code.Throw: case Code.Rethrow: continue;
                 case Code.Brtrue: case Code.Brtrue_S: case Code.Brfalse: case Code.Brfalse_S: pop = 1; break;
+                case Code.Castclass: case Code.Isinst: pop = 1; push = 1; break;
                 case Code.Bge_Un: case Code.Bge_Un_S: case Code.Blt_Un: case Code.Blt_Un_S:
                 case Code.Beq: case Code.Beq_S: case Code.Bne_Un: case Code.Bne_Un_S:
                 case Code.Bge: case Code.Bge_S: case Code.Blt: case Code.Blt_S:
@@ -180,6 +183,150 @@ class Program
     }
 
 
+    // [R288] 真修：R287 真机证明 WrapToIl2Cpp + IME ctor 完整跑完、无异常无 fault、
+    // UnityDL 120Hz 正常、PlayerLoop 在跑，但 Il2CppManagedEnumerator::MoveNext 425s 0 次。
+    // 根因属于 iOS 上 Unity 对 ClassInjector 注入类型的协程桥失效（il2cpp_object_get_virtual_method
+    // 对注入类型返回 0，同 R245 已证现象），不改 UnityFramework、不改模组、零跳过零伪造：
+    //   1) IME::.ctor 末尾把实例登记到私有 ArrayList；
+    //   2) IME::MoveNext 入口若非 Pump 驱动则置 s_NebulaUnityPresent=true（Unity 已原生接管）；
+    //   3) 新增 private/public static NebulaPump()：Unity 未接管时逐帧调用每个已登记 IME 的
+    //      原版 MoveNext()，由宿主主线程 100ms 心跳通过 mono_runtime_invoke 调用；
+    //      Unity 一旦接管，Pump 立刻整体退出（0 行为改变、0 重复驱动）。
+    // 全部新增成员为 static，不触碰 ClassInjector 扫描的实例字段/方法布局。
+    static void InjectCoroutinePump(ModuleDefinition mod, TypeDefinition ime,
+                                    MethodDefinition ctor, MethodDefinition mn)
+    {
+        if (ime.Methods.Any(m => m.Name == "NebulaPump"))
+        {
+            Console.WriteLine("[R288-M] NebulaPump 已注入（幂等）");
+            return;
+        }
+        var arrayList = mod.ImportReference(typeof(System.Collections.ArrayList));
+        var alCtor = mod.ImportReference(typeof(System.Collections.ArrayList).GetConstructor(Type.EmptyTypes));
+        var alAdd = mod.ImportReference(typeof(System.Collections.ArrayList).GetMethod("Add", new[] { typeof(object) }));
+        var alCount = mod.ImportReference(typeof(System.Collections.ArrayList).GetProperty("Count").GetGetMethod());
+        var alItem = mod.ImportReference(typeof(System.Collections.ArrayList).GetProperty("Item").GetGetMethod());
+
+        FieldDefinition AddField(string name, TypeReference t)
+        {
+            var f = new FieldDefinition(name, FieldAttributes.Private | FieldAttributes.Static, t);
+            ime.Fields.Add(f);
+            return f;
+        }
+        var alRemoveAt = mod.ImportReference(typeof(System.Collections.ArrayList).GetMethod("RemoveAt", new[] { typeof(int) }));
+        var fQueue = AddField("s_NebulaQueue", arrayList);
+        var fPumping = AddField("s_NebulaPumping", mod.TypeSystem.Boolean);
+        var fUnity = AddField("s_NebulaUnityPresent", mod.TypeSystem.Boolean);
+        var fCalls = AddField("s_NebulaPumpCalls", mod.TypeSystem.Int32);
+
+        // 1) .ctor 出口登记（栈 0 -> 0）
+        {
+            var il = ctor.Body.GetILProcessor();
+            var ret = ctor.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            var have = il.Create(OpCodes.Nop);
+            foreach (var x in new[] {
+                il.Create(OpCodes.Ldsfld, fQueue),
+                il.Create(OpCodes.Dup),
+                il.Create(OpCodes.Brtrue, have),
+                il.Create(OpCodes.Pop),
+                il.Create(OpCodes.Newobj, alCtor),
+                il.Create(OpCodes.Dup),
+                il.Create(OpCodes.Stsfld, fQueue),
+                have,
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Callvirt, alAdd),
+                il.Create(OpCodes.Pop)
+            }) il.InsertBefore(ret, x);
+            VerifyStack(ctor.Body);
+        }
+
+        // 2) MoveNext 入口判定 Unity 是否原生接管（栈 0 -> 0）
+        {
+            var il = mn.Body.GetILProcessor();
+            var first = mn.Body.Instructions[0];
+            var skip = il.Create(OpCodes.Nop);
+            foreach (var x in new[] {
+                il.Create(OpCodes.Ldsfld, fPumping),
+                il.Create(OpCodes.Brtrue, skip),
+                il.Create(OpCodes.Ldc_I4_1),
+                il.Create(OpCodes.Stsfld, fUnity),
+                skip
+            }) il.InsertBefore(first, x);
+            VerifyStack(mn.Body);
+        }
+
+        // 3) 静态 NebulaPump()：逐帧驱动已登记协程，保留原 MoveNext 全部打点
+        var pump = new MethodDefinition("NebulaPump",
+            MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+            mod.TypeSystem.Void);
+        pump.Body.InitLocals = true;
+        pump.Body.Variables.Add(new VariableDefinition(arrayList));   // V_0 = 队列快照引用
+        pump.Body.Variables.Add(new VariableDefinition(mod.TypeSystem.Int32)); // V_1 = i
+        pump.Body.Variables.Add(new VariableDefinition(mod.TypeSystem.Int32)); // V_2 = 本帧快照长度 n
+        ime.Methods.Add(pump);
+        var pil = pump.Body.GetILProcessor();
+        var exit = pil.Create(OpCodes.Nop);
+        var fin = pil.Create(OpCodes.Nop);
+        var loop = pil.Create(OpCodes.Nop);
+        var doRemove = pil.Create(OpCodes.Nop);
+        var nextItem = pil.Create(OpCodes.Nop);
+        pil.Emit(OpCodes.Ldsfld, fUnity);
+        pil.Emit(OpCodes.Brtrue, exit);          // Unity 一旦原生接管，泵整体退出
+        pil.Emit(OpCodes.Ldsfld, fQueue);
+        pil.Emit(OpCodes.Brfalse, exit);
+        pil.Emit(OpCodes.Ldc_I4_1);
+        pil.Emit(OpCodes.Stsfld, fPumping);      // 标记：本次 MoveNext 由 Pump 驱动
+        pil.Emit(OpCodes.Ldsfld, fQueue);
+        pil.Emit(OpCodes.Stloc_0);
+        pil.Emit(OpCodes.Ldc_I4_0);
+        pil.Emit(OpCodes.Stloc_1);
+        pil.Emit(OpCodes.Ldloc_0);
+        pil.Emit(OpCodes.Callvirt, alCount);
+        pil.Emit(OpCodes.Stloc_2);               // 快照长度：本帧新登记的协程留给下一帧
+        pil.Append(loop);
+        pil.Emit(OpCodes.Ldloc_1);
+        pil.Emit(OpCodes.Ldloc_2);
+        pil.Emit(OpCodes.Bge, fin);
+        pil.Emit(OpCodes.Ldloc_0);
+        pil.Emit(OpCodes.Ldloc_1);
+        pil.Emit(OpCodes.Callvirt, alItem);
+        pil.Emit(OpCodes.Castclass, ime);
+        pil.Emit(OpCodes.Callvirt, mn);          // bool：保留原 MoveNext 全部打点，等价推进一帧
+        pil.Emit(OpCodes.Brfalse, doRemove);     // 枚举结束 -> 出队，避免下帧空转
+        pil.Append(nextItem);
+        pil.Emit(OpCodes.Ldloc_1);
+        pil.Emit(OpCodes.Ldc_I4_1);
+        pil.Emit(OpCodes.Add);
+        pil.Emit(OpCodes.Stloc_1);
+        pil.Emit(OpCodes.Br, loop);
+        pil.Append(doRemove);
+        pil.Emit(OpCodes.Ldloc_0);
+        pil.Emit(OpCodes.Ldloc_1);
+        pil.Emit(OpCodes.Callvirt, alRemoveAt);  // void
+        pil.Emit(OpCodes.Ldloc_2);
+        pil.Emit(OpCodes.Ldc_I4_1);
+        pil.Emit(OpCodes.Sub);
+        pil.Emit(OpCodes.Stloc_2);
+        pil.Emit(OpCodes.Br, loop);
+        pil.Append(fin);
+        pil.Emit(OpCodes.Ldc_I4_0);
+        pil.Emit(OpCodes.Stsfld, fPumping);
+        pil.Emit(OpCodes.Ldsfld, fCalls);
+        pil.Emit(OpCodes.Ldc_I4_1);
+        pil.Emit(OpCodes.Add);
+        pil.Emit(OpCodes.Dup);
+        pil.Emit(OpCodes.Stsfld, fCalls);
+        pil.Emit(OpCodes.Ldc_I4, 120);           // 120Hz 下每 1s 报一次
+        pil.Emit(OpCodes.Rem);
+        pil.Emit(OpCodes.Brtrue, exit);
+        pil.Emit(OpCodes.Ldstr, PUMP_TAG + " NebulaPump drove managed coroutine frames");
+        pil.Emit(OpCodes.Call, writeLine);   // void 返回，栈已经归零，绝不能再 pop（R283 同族错误）
+        pil.Append(exit);
+        pil.Emit(OpCodes.Ret);
+        VerifyStack(pump.Body);
+        Console.WriteLine("[R288-M] + NebulaPump 静态逐帧驱动(快照+出队) + ctor 登记 + MoveNext Unity 接管检测（栈校验全通过）");
+    }
+
     static int Main(string[] args)
     {
         if (args.Length < 1)
@@ -226,6 +373,9 @@ class Program
         VerifyStack(ctor.Body);
         VerifyStack(mn.Body);
         Console.WriteLine("[R284] √ IL 栈校验通过（3 方法，0 下溢、ret 栈深正确）");
+
+        // [R288] 真修：Unity 未驱动注入类型协程时的等价逐帧泵
+        InjectCoroutinePump(mod, ime, ctor, mn);
 
         string tmp = path + ".r283tmp";
         mod.Write(tmp);

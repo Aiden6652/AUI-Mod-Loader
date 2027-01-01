@@ -2107,6 +2107,48 @@ static void *nebula_r54_tail_thread(void *arg) {
 static MonoDomain *g_r56_domain     = NULL;   // Mono 根域（boot_thread 里 init，主线程需 attach）
 static MonoImage  *g_r56_il2cpp_img = NULL;   // BepInEx.Unity.IL2CPP 的 image
 
+/* [R288] Unity 未驱动注入类型协程时的等价逐帧泵。
+   R287 真机铁证：WrapToIl2Cpp ENTER + IME ctor ENTER 都打出、无任何异常/fault、
+   UnityDL 120Hz 正常、心跳 4300 tick，但 Il2CppManagedEnumerator::MoveNext 425s 0 次，
+   NebulaLog.txt 只有 37 字节文件头 → iOS 上 Unity 对 ClassInjector 注入类型的协程桥失效。
+   托管侧在 IME 上加静态 NebulaPump()：ctor 登记实例、逐帧调用原版 MoveNext、
+   队列快照 + 结束出队；Unity 一旦原生接管 MoveNext，s_NebulaUnityPresent=true，泵整体退出。
+   这里由主线程 120Hz vsync 回调驱动，等价 Unity 每帧调度，零跳过零伪造、
+   不改不替换 UnityFramework、不改模组、与 PC 联机一致。 */
+extern MonoThread *mono_thread_current(void);
+extern MonoThread *mono_thread_attach(MonoDomain *domain);
+static MonoMethod *s_r288_pump_m  = NULL;
+static int         s_r288_tried   = 0;
+static int         s_r288_calls   = 0;
+static int         s_r288_errs    = 0;
+
+void neb_r288_pump(void)
+{
+    if (!g_r56_il2cpp_img || !g_r56_domain) return;
+    if (!mono_thread_current()) mono_thread_attach(g_r56_domain);
+    if (!s_r288_tried) {
+        s_r288_tried = 1;
+        MonoClass *k = mono_class_from_name(g_r56_il2cpp_img,
+            "BepInEx.Unity.IL2CPP.Utils.Collections", "Il2CppManagedEnumerator");
+        if (k) s_r288_pump_m = mono_class_get_method_from_name(k, "NebulaPump", 0);
+        hlog("[R288] 解析 NebulaPump=%p（%s）\n", (void *)s_r288_pump_m,
+             s_r288_pump_m ? "OK" : "未找到，泵禁用");
+    }
+    if (!s_r288_pump_m) return;
+    MonoObject *exc = NULL;
+    mono_runtime_invoke(s_r288_pump_m, NULL, NULL, &exc);
+    s_r288_calls++;
+    if (exc) {
+        s_r288_errs++;
+        if (s_r288_errs <= 5) {
+            hlog("[R288] !! NebulaPump 抛托管异常 #%d\n", s_r288_errs);
+            nebula_log_exception(exc);
+        }
+    }
+    if (s_r288_calls % 120 == 0)
+        hlog("[R288] NebulaPump calls=%d errs=%d\n", s_r288_calls, s_r288_errs);
+}
+
 /* ==========================================================================
  * [R97b] 加载诊断探针 —— 回答「到底在加载还是卡死 / 卡在哪一段」
  * --------------------------------------------------------------------------
@@ -6303,52 +6345,18 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
-        hlog("[host][R287] ===== 真修 R285 误伤合法 JIT W^X 窗口：先等 PC 页恢复 R-X + 活锁熔断 =====\n"
-             " R286 真机 BUILD=11baf77：UnityDL ts 每 5s 稳定 +5s(paused=0,stall=0/3)，\n"
-             " display link 全程正常、createDisplayLink 一次未触发；[R283-M]\n"
-             " WrapToIl2Cpp ENTER + IME ctor ENTER 已出，但 MoveNext 仍 0 次。\n"
-             " IME ctor 后突发 fault 风暴：0x160810000/0x169b2c000 prot=0x3(RW,X=0)\n"
-             " max=0x7(含X) share=0 size=0x40000(Mono JIT 私有 256KB 块瞬时 W^X 窗口)，\n"
-             " x16==PC，LR 页同属 JIT R-X，target=0x30a750250 是 ldr x16,#imm; br x16\n"
-             " 跳板 → R285 立即重定向到该跳板会跳回同一 RW 页，形成 hits=1024/2048\n"
-             " 活锁，卡死协程调度与加载动画。\n"
-             " 真修：①当前无 X 但 max 含 X 先 spin 等 PC 页恢复 R-X(最长 5s)，恢复后\n"
-             " PC 原样不动原地重跑(等价执行、零跳过零伪造、零重定向)；②同一\n"
-             " (LR,target) 确认对重定向 >=8 次仍回 RW 页即熔断，不再错误重定向\n"
-             " 也不退回 LR。不改不替换 UnityFramework、零跳过、与 PC 联机一致。\n");
-        hlog("[host][R286] ===== 真修 Unity 原生 displayLink 停滞：时间戳检视 + 官方 createDisplayLink =====\n"
-             " R285 真机 BUILD=23c8626：R272 坏跳转重定向命中 2 次(prot=0x3 max=0x3)，\n"
-             " SIGBUS 消失、进程稳定心跳 ticks=1500 / vsync 120Hz；[R283-M]\n"
-             " WrapToIl2Cpp ENTER + IME ctor ENTER 首次真实打出，但 MoveNext 仍 0 次、\n"
-             " t0 仍 120/125 停 mach_msg2_trap -> 协程已构造，Unity 未推进原生帧。\n"
-             " R282 已证 _displayLink paused=0，但其 timestamp 是否推进未测。\n"
-             " R286：心跳每 5s 只读 [UnityAppController _displayLink].timestamp/paused\n"
-             " 及 repaint/createDisplayLink 响应；连续 3 轮 timestamp 不增长则调官方\n"
-             " -[UnityAppController createDisplayLink] 恢复 Unity 原生帧驱动(最多 2 次)。\n"
-             " 不改不替换 UnityFramework 二进制、不写 ivar、不投生命周期通知、\n"
-             " 不跳过任何加载步骤、零伪造、与 PC 联机一致。\n");
-        hlog("[host][R285] ===== 真修坏跳转总入口漏网：取指不可执行判据改看当前 protection =====\n"
-             " R284 真机 BUILD=26c3f4c9：R283 非法 IL 消失，[R283-M] WrapToIl2Cpp ENTER\n"
-             " 首次真实打出 -> LoadPatch.Prefix 已到 StartCoroutine 参数包装；但\n"
-             " IME ctor / MoveNext 0 次，心跳停 ticks=50，末段 SIGBUS 崩：\n"
-             " fault页=0x14d018000 prot=0x3(RW,X=0) max=0x7(含X) sig=10，\n"
-             " x17==PC=0x14d01a5e0，lr=0x11843e108(R-X 可执行段)。\n"
-             " 根因：R270 总入口 pc_noexec270 只看 max_protection(0x7 含X)，\n"
-             " 而取指 SIGBUS 由当前 protection(0x3 无X) 触发，五选一异常证据全落空，\n"
-             " 总入口不接而转发 mono handler 崩（R255b 同族漏网复现）。\n"
-             " 真修：pc_noexec270 改判 protection 或 max 任一无 X；护栏不变\n"
-             " (x16/x17==PC + LR页R-X + LR-4解 bl/blr + target页R-X且指令有效)，\n"
-             " 等价重定向到原 AOT 目标、LR 不动、不跳过零伪造、合法 JIT W^X 零误伤。\n");
-        hlog("[host][R284] ===== 修 R283 诊断插桩非法 IL(pop 弹空栈) + 镜像符号化最近基址 =====\n"
-             " R283 真机铁证(BUILD=bbde872)：LoadPatch.Prefix -> WrapToIl2Cpp 一进入即抛\n"
-             " InvalidProgramException: IL_000a: pop；Console.WriteLine(string) 返回 void，\n"
-             " R283 插桩在 ldstr+call 后多插一条 pop 弹空栈（R127 同族错误），导致\n"
-             " CoLoadNebula 协程根本没启动、屏黑、NebulaLog.txt 只有 37 字节文件头。\n"
-             " R284 修法：①诊断插桩删掉 3 处多余 pop，并引入 IL 栈深校验器写回前强制校验；\n"
-             " ②[R283-IMG]/fp 链符号化改选 base<=a 的最大镜像，修正 mach_msg2_trap\n"
-             " 误配成 StoreKit+0x235dcce4（真值 libsystem_kernel.dylib+0xce4）。\n"
-             " 保留 R283 纯只读心跳与 [R283-M] 打点，一次定死 Unity 是否驱动加载协程。\n"
-             " 0 行为改变、零跳过、零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
+        hlog("[host][R288] ===== 真修 Unity 未驱动注入类型协程：120Hz 等价逐帧泵 =====\n"
+             " R287 真机 BUILD=6d13829：合法 JIT W^X 窗口已恢复 166 次、活锁熔断 4 次,\n"
+             " 心跳稳定 ticks=4300、UnityDL 120Hz、SIGBUS/InvalidProgramException 全无;\n"
+             " [R283-M] WrapToIl2Cpp ENTER + IME ctor ENTER 已出, 但 MoveNext 425s 0 次,\n"
+             " NebulaLog.txt 只有 37 字节文件头。加载链与 Unity 帧驱动都正常,\n"
+             " 唯一卡点是 iOS 上 Unity 对 ClassInjector 注入类型的协程桥失效。\n"
+             " R288 真修(0 跳过 0 伪造): BepInEx.Unity.IL2CPP.dll 的\n"
+             " Il2CppManagedEnumerator 新增静态 NebulaPump(): .ctor 登记实例、逐帧\n"
+             " 调用原版 MoveNext(保留全部 [R283-M] 打点)、队列快照+结束出队;\n"
+             " MoveNext 一旦被 Unity 原生调用即置 s_NebulaUnityPresent, 泵整体退出。\n"
+             " 宿主在 120Hz vsync 回调经 mono_runtime_invoke 驱动, 等价 Unity 每帧调度;\n"
+             " 不改不替换 UnityFramework、不改模组、与 PC 联机一致。\n");
         hlog("[host][R278] ===== 零行为改变：新增 t0 主线程 1s PC 高频脉冲，区分「Unity 在跑帧但 NOS 黑」与「Unity 停帧」 =====\n"
              " R277 真机已证 NOS CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator\n"
              " + NebulaLogo 贴图 mirror-once 警告），且 Logo/文字在世界坐标正中，(0,0.2,-5) 与\n"

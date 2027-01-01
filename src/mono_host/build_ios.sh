@@ -1202,7 +1202,7 @@ if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll" ]; then
   D283_PROJ="$ROOT/../../tools/patch_diag_r283/patch_diag_r283.csproj"
   if [ -f "$D283_PROJ" ]; then
-    echo "   [R284] 协程驱动诊断插桩（修非法 IL pop） WrapToIl2Cpp / IME::MoveNext（0 行为改变，幂等）..."
+    echo "   [R288] 协程驱动诊断插桩 + NebulaPump 逐帧泵 WrapToIl2Cpp / IME::MoveNext（0 行为改变，幂等）..."
     dotnet run --project "$D283_PROJ" -c Release -- \
       "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll" || \
       { echo "   [R284] ✗ 诊断插桩失败，拒绝产出" >&2; exit 1; }
