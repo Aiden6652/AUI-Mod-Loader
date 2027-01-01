@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2027-01-01 / R282
+> Last updated: 2027-01-01 / R283
 
 ## Test environment
 
@@ -28,6 +28,7 @@
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
 | R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
 | R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
+| R283 | Removes ineffective repeated Unity resume notifications, keeps read-only heartbeat; adds `[R283-M]` coroutine-driver probes and dyld image snapshot for t0 fp-chain symbolization to pinpoint the black screen (zero behavior change) |
 | R282 | Uses official `-[UnityFramework pause:false]` to truly invoke UnityPause, KVC-restores appController._displayLink; no UnityFramework replacement or custom BRK, pending on-device NOS animation verification |
 | R281 | R280 proves UnityPause dlsym is NULL and case=2 did not repair; switches to dlopen UnityFramework + KVC restore of UnityAppController._displayLink, pending on-device NOS loading animation verification |
 | R280 | Upgrades R279 heartbeat/vsync probe into conditional auto-repair: case=1 rebuilds vsync driver, case=2 restores Unity frame callback; official native APIs only, no degradation, pending on-device black-screen verification |

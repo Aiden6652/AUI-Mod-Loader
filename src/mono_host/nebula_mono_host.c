@@ -705,6 +705,46 @@ static volatile sig_atomic_t g_r275_round = 0;
    栈顶 8 字；按 (pc,lr,x16) 分组，每组代表线程打 6 帧 fp 链 + 栈顶 4 字；
    每 5 轮打一次全线程明细。全部走 vm_read_overwrite/mach，不 attach mono、
    不取 dyld/malloc 锁、不调 dladdr，整机死锁时依然安全落盘。 */
+/* [R283] 镜像基址一次性缓存：诊断线程启动时快照 dyld 表，之后采样纯查表，
+   不在卡死现场调 dladdr / 不取 dyld 锁（保留 R277「整机死锁也安全」的性质）。
+   fp 链 LR 用缓存表换算成 <镜像名>+0x<offset>，离线可精确定位 t0 停在哪段代码。 */
+#define R283_MAX_IMAGES 512
+typedef struct { uintptr_t base; char name[96]; } r283_img_t;
+static r283_img_t g_r283_imgs[R283_MAX_IMAGES];
+static int g_r283_img_cnt = 0;
+
+static void neb_r283_snapshot_images(void)
+{
+    if (g_r283_img_cnt) return;
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n && g_r283_img_cnt < R283_MAX_IMAGES; i++) {
+        const struct mach_header *h = _dyld_get_image_header(i);
+        const char *p = _dyld_get_image_name(i);
+        if (!h || !p) continue;
+        const char *sl = strrchr(p, '/');
+        const char *bn = sl ? sl + 1 : p;
+        r283_img_t *e = &g_r283_imgs[g_r283_img_cnt];
+        e->base = (uintptr_t)h;
+        snprintf(e->name, sizeof(e->name), "%s", bn);
+        if (g_logfp)
+            fprintf(g_logfp, "[R283-IMG] #%d base=0x%lx %s\n", i, (unsigned long)e->base, e->name);
+        g_r283_img_cnt++;
+    }
+    if (g_logfp) fflush(g_logfp);
+}
+
+static void neb_r283_addr(uintptr_t a, char *out, size_t cap)
+{
+    for (int i = 0; i < g_r283_img_cnt; i++) {
+        if (a >= g_r283_imgs[i].base && a - g_r283_imgs[i].base < 0x40000000ull) {
+            snprintf(out, cap, "%s+0x%lx", g_r283_imgs[i].name,
+                     (unsigned long)(a - g_r283_imgs[i].base));
+            return;
+        }
+    }
+    snprintf(out, cap, "JIT/UNKNOWN");
+}
+
 static void neb_r277_print_stack(const char *tag, unsigned tid,
                                  const arm_thread_state64_t *st, int maxlev)
 {
@@ -716,9 +756,11 @@ static void neb_r277_print_stack(const char *tag, unsigned tid,
         if (vm_read_overwrite(mach_task_self(), (vm_address_t)curfp, sizeof(pair),
                               (vm_address_t)pair, &outp) != KERN_SUCCESS ||
             outp != sizeof(pair)) break;
-        fprintf(g_logfp, "[R277] %s t%u fp#%d @0x%lx -> prevfp=0x%lx lr=0x%lx\n",
+        char r283_lr[160];
+        neb_r283_addr((uintptr_t)pair[1], r283_lr, sizeof(r283_lr));
+        fprintf(g_logfp, "[R277] %s t%u fp#%d @0x%lx -> prevfp=0x%lx lr=0x%lx [R283] %s\n",
                 tag, tid, lev, (unsigned long)curfp,
-                (unsigned long)pair[0], (unsigned long)pair[1]);
+                (unsigned long)pair[0], (unsigned long)pair[1], r283_lr);
         if (!pair[0] || pair[0] <= curfp) break;
         curfp = pair[0];
     }
@@ -787,8 +829,12 @@ static void neb_r278_t0_pulse(int round)
         }
         uint64_t lr0 = 0;
         for (int i = 0; i < n; i++) if (pcs[i] == upc[t]) { lr0 = lrs[i]; break; }
-        fprintf(g_logfp, "[R278]   top%d pc=0x%llx lr=0x%llx count=%d/%d\n",
-                t, (unsigned long long)upc[t], (unsigned long long)lr0, ucnt[t], n);
+        char r283_pc[160], r283_lr0[160];
+        neb_r283_addr((uintptr_t)upc[t], r283_pc, sizeof(r283_pc));
+        neb_r283_addr((uintptr_t)lr0, r283_lr0, sizeof(r283_lr0));
+        fprintf(g_logfp, "[R278]   top%d pc=0x%llx lr=0x%llx count=%d/%d [R283] pc=%s lr=%s\n",
+                t, (unsigned long long)upc[t], (unsigned long long)lr0, ucnt[t], n,
+                r283_pc, r283_lr0);
     }
     fflush(g_logfp);
 }
@@ -796,6 +842,7 @@ static void neb_r278_t0_pulse(int round)
 static void *neb_r275_hang_sample(void *arg)
 {
     (void)arg;
+    neb_r283_snapshot_images();   /* [R283] 一次性 dyld 快照，之后纯查表 */
     for (;;) {
         if (!g_r274_restored) { usleep(500000); continue; }
         int round = (int)++g_r275_round;
@@ -6181,6 +6228,17 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R283] ===== 撤掉无效 Unity 恢复动作；协程驱动打点 + fp 链镜像符号化 =====\n"
+             " R282 真机铁证：-[UnityFramework pause:false] 已真调、appController._displayLink\n"
+             " paused=0、vsync 120Hz 到主线程，但 [R278] t0 仍 107/125 次停在\n"
+             " mach_msg2_trap；NebulaLog.txt 只有 37 字节文件头，NOS 日志一行未写。\n"
+             " 根因待判定：LoadPatch.Prefix 已执行到 WrapToIl2Cpp，但 CoLoadNebula 第一帧\n"
+             " p=1->logo alpha=0（全黑），要到 IL_0614 才调 PreloadManager.CoLoad() 写日志。\n"
+             " R283 纯诊断：①撤掉 R280/R281/R282 反复 pause/applicationDidBecomeActive/KVC，\n"
+             " 只留只读心跳；②BepInEx.Unity.IL2CPP.dll 插 [R283-M] WrapToIl2Cpp /\n"
+             " Il2CppManagedEnumerator::MoveNext ENTER/RET 打点（0 行为改变）；\n"
+             " ③宿主启动时一次性快照 dyld 镜像表，fp 链 LR 输出 <镜像>+0x<偏移>（零锁）。\n"
+             " 零跳过、零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
         hlog("[host][R278] ===== 零行为改变：新增 t0 主线程 1s PC 高频脉冲，区分「Unity 在跑帧但 NOS 黑」与「Unity 停帧」 =====\n"
              " R277 真机已证 NOS CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator\n"
              " + NebulaLogo 贴图 mirror-once 警告），且 Logo/文字在世界坐标正中，(0,0.2,-5) 与\n"

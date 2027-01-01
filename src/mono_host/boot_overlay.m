@@ -58,22 +58,17 @@ static int    g_boot_min_ms   = 5000;        /* [R73] 强制最短展示时长 5
 /* [R279] 只读主队列 / vsync 探针：R278 真机 318 轮 x1s 高频脉冲铁证
    t0(Unity 主线程) 95% 时间停在同一 mach_msg2_trap(pc=0x1f28cdce4, lr=0x1f28d139c)，
    unique_pc 仅 2~12 且全为单次零散唤醒 → Unity 主循环彻底停帧（非 NOS 协程慢、非尺寸出屏）。
-   停帧恰好紧接 boot_do_hide()：它会 boot_stop_keepalive() 停掉唯一的 100ms 主队列周期源。
-   [R282] 在 R279 心跳 + vsync 探针基础上直接加条件自动修：
-     if (vsync 连续 2 轮未到主线程)  -> case=1：重建 CADisplayLink(Common+Default)、
-        idleTimerDisabled=YES、setNeedsLayout、UnityPause(0)、DidBecomeActive 通知；
-     else (vsync 正常到达)          -> case=2：UnityPause(0)、
-        UnitySetFrameRate(-1,-1)、DidBecomeActive 通知、CFRunLoopWakeUp，
-        让 UnityAppController 重挂 display link 恢复主循环。
-   全部官方原生 API，不跳过任何加载步骤、不伪造执行、不改 IPA/AOT/模组，
-   品牌页实体与署名原样保留（硬红线）。 */
+   [R282] 真机已证：-[UnityFramework pause:false] 真调成功、appController._displayLink
+   paused=0、vsync 120Hz 到主线程，但 t0 仍 107/125 次停在 mach_msg2_trap，画面仍黑。
+   [R283] 按诊断结论撤掉 R280/R281/R282 全部反复生命周期通知与 pause/displayLink 恢复
+   （已证无效且可能引入副作用），只保留纯只读心跳 + vsync 探针；
+   改为在 BepInEx.Unity.IL2CPP.dll 上插桩 [R283-M] WrapToIl2Cpp / Il2CppManagedEnumerator
+   ::MoveNext，并在宿主侧符号化 t0 fp 链，一次定死 Unity 是否驱动 NOS 加载协程、
+   卡在哪个镜像的哪个偏移。品牌页实体与署名原样保留（硬红线）。 */
 static volatile int        g_r279_dl_ticks = 0;
 static CADisplayLink      *g_r279_dl       = nil;
 static int                 g_r279_probe_installed = 0;
 static int                 g_r280_last_dl   = 0;
-static int                 g_r280_zero_rounds = 0;   /* vsync 连续缺席轮数 */
-static int                 g_r280_case1_fixes = 0;
-static int                 g_r280_case2_fixes = 0;
 
 @interface R279VsyncProbe : NSObject
 - (void)tick:(CADisplayLink *)dl;
@@ -82,156 +77,12 @@ static int                 g_r280_case2_fixes = 0;
 - (void)tick:(CADisplayLink *)dl { (void)dl; g_r279_dl_ticks++; }
 @end
 
-/* [R280] 恢复 Unity 帧驱动：全部是 Unity / iOS 官方原生 API，零跳过零伪造。
-   UnityAppController 的 AddAppObservers 监听 UIApplicationDidBecomeActiveNotification，
-   收到后执行 applicationDidBecomeActive: -> UnityPause(false) + 重挂 display link。 */
-/* [R281] UnityFramework 未把 UnityPause/UnitySetFrameRate 导到 RTLD_DEFAULT
-   （R280 实证：0 次调用行），必须先 dlopen 已加载的 UnityFramework 镜像再 dlsym。
-   dlopen 已加载 image 只增引用不重载，安全；绝不 dlclose。 */
-static void *r281_unity_handle(void)
+/* [R283] 只读 vsync 探针（原 R279，R283 去掉 force 重建）：仅登记到达次数，
+   不调 ObjC 生命周期通知、不调 UnityPause、不改 _displayLink、不唤醒主 runloop。 */
+static void r279_install_probe(void)
 {
-    static void *h = NULL;
-    if (h) return h;
-    const char *cands[3]; int n = 0;
-    const char *envp = getenv("BEPINEX_GAME_ASSEMBLY_PATH");
-    if (envp && *envp) cands[n++] = envp;
-    NSString *bp = [[NSBundle mainBundle] bundlePath];
-    if (bp) {
-        static char uf[1024];
-        snprintf(uf, sizeof(uf), "%s/Frameworks/UnityFramework.framework/UnityFramework",
-                 [bp UTF8String]);
-        cands[n++] = uf;
-    }
-    cands[n++] = "UnityFramework.framework/UnityFramework";
-    for (int i = 0; i < n; i++) {
-        void *t = dlopen(cands[i], RTLD_NOW | RTLD_LOCAL);
-        if (t) {
-            h = t;
-            printf("[R281] dlopen UnityFramework 成功: %s\n", cands[i]);
-            return h;
-        }
-    }
-    printf("[R281] dlopen UnityFramework 全部失败: %s\n", dlerror() ? dlerror() : "?");
-    return NULL;
-}
-
-/* [R281] 直接检查并恢复 UnityAppController 的 _displayLink（Unity iOS 帧驱动开关）。
-   用 KVC 只读/写，不 attach mono、不调 il2cpp、不取任何业务锁，死锁时同样安全。 */
-static void r281_fix_unity_display_link(const char *case_name)
-{
+    if (g_r279_probe_installed) return;
     @try {
-        UIApplication *app = [UIApplication sharedApplication];
-        id delegate = [app delegate];
-        if (!delegate) { printf("[R281] %s: UIApplication.delegate=nil\n", case_name); return; }
-        printf("[R281] %s: delegate=%s\n", case_name,
-               NSStringFromClass([delegate class]).UTF8String);
-        @try {
-            id dl = [delegate valueForKey:@"_displayLink"];
-            if (dl) {
-                BOOL paused = [dl respondsToSelector:@selector(isPaused)] ? [dl isPaused] : NO;
-                printf("[R281] %s: _displayLink=%s paused=%d\n", case_name,
-                       NSStringFromClass([dl class]).UTF8String, (int)paused);
-                if (paused && [dl respondsToSelector:@selector(setPaused:)]) {
-                    [dl setPaused:NO];
-                    printf("[R281] %s: _displayLink setPaused:NO 已执行\n", case_name);
-                }
-                NSRunLoop *rl = [NSRunLoop mainRunLoop];
-                [dl addToRunLoop:rl forMode:NSRunLoopCommonModes];
-                [dl addToRunLoop:rl forMode:NSDefaultRunLoopMode];
-                if ([dl respondsToSelector:@selector(setPaused:)]) [dl setPaused:NO];
-            } else {
-                printf("[R281] %s: delegate._displayLink=nil（Unity 未挂载 display link）\n", case_name);
-            }
-        } @catch (NSException *e) {
-            printf("[R281] %s: KVC _displayLink 异常: %s\n", case_name, [[e reason] UTF8String]);
-        }
-        /* UnityAppController 的标准生命周期恢复入口（幂等） */
-        if ([delegate respondsToSelector:@selector(applicationDidBecomeActive:)]) {
-            [delegate performSelector:@selector(applicationDidBecomeActive:) withObject:app];
-            printf("[R281] %s: [delegate applicationDidBecomeActive:] 已直调\n", case_name);
-        }
-    } @catch (NSException *e) {
-        printf("[R281] %s: delegate 恢复异常: %s\n", case_name, [[e reason] UTF8String]);
-    }
-}
-
-/* [R282] 官方 Unity as a Library 运行时 API 真解 pause：
-   R281 实证 dlopen UnityFramework 成功但 dlsym(UnityPause)=NULL（C 符号被隐藏），
-   而镜像的 ObjC method list 明确含 -[UnityFramework pause:(bool)]（Unity 官方文档 API，
-   内部直接调 UnityPause）。只向运行时已有单例发消息，绝不修改/替换 UnityFramework 文件、
-   不依赖自写 BRK 或任何二进制补丁，品牌页实体与署名不动。 */
-static void r282_unityframework_resume(const char *case_name)
-{
-    @try {
-        Class ufCls = objc_getClass("UnityFramework");
-        if (!ufCls) { printf("[R282] %s: objc_getClass(UnityFramework)=Nil\n", case_name); return; }
-        id uf = ((id (*)(id, SEL))objc_msgSend)((id)ufCls, sel_registerName("getInstance"));
-        if (!uf) { printf("[R282] %s: [UnityFramework getInstance]=nil\n", case_name); return; }
-        printf("[R282] %s: UnityFramework 单例已获取 %p\n", case_name, (void*)uf);
-        SEL pauseSel = sel_registerName("pause:");
-        if ([uf respondsToSelector:pauseSel]) {
-            /* UnityFramework.h: - (void)pause:(bool)pause; 参数是 C++ bool(1字节)，非 BOOL */
-            void (*sendBool)(id, SEL, bool) = (void (*)(id, SEL, bool))objc_msgSend;
-            sendBool(uf, pauseSel, false);
-            printf("[R282] %s: [UnityFramework pause:false] 已调用（内部 UnityPause(0)）\n", case_name);
-        } else {
-            printf("[R282] %s: UnityFramework 不响应 pause:\n", case_name);
-        }
-        SEL acSel = sel_registerName("appController");
-        if ([uf respondsToSelector:acSel]) {
-            id ac = ((id (*)(id, SEL))objc_msgSend)(uf, acSel);
-            printf("[R282] %s: appController=%s\n", case_name,
-                   ac ? NSStringFromClass([ac class]).UTF8String : "nil");
-            if (ac) {
-                @try {
-                    id dl = [ac valueForKey:@"_displayLink"];
-                    BOOL paused = (dl && [dl respondsToSelector:@selector(isPaused)]) ? [dl isPaused] : NO;
-                    printf("[R282] %s: appController._displayLink=%s paused=%d\n", case_name,
-                           dl ? NSStringFromClass([dl class]).UTF8String : "nil", (int)paused);
-                    if (dl) {
-                        NSRunLoop *rl = [NSRunLoop mainRunLoop];
-                        [dl addToRunLoop:rl forMode:NSRunLoopCommonModes];
-                        [dl addToRunLoop:rl forMode:NSDefaultRunLoopMode];
-                        if (paused && [dl respondsToSelector:@selector(setPaused:)]) [dl setPaused:NO];
-                    }
-                } @catch (NSException *e) {
-                    printf("[R282] %s: appController KVC 异常: %s\n", case_name, [[e reason] UTF8String]);
-                }
-            }
-        }
-    } @catch (NSException *e) {
-        printf("[R282] %s: 异常: %s\n", case_name, [[e reason] UTF8String]);
-    }
-    fflush(stdout);
-}
-
-static void r280_wake_unity(const char *case_name)
-{
-    typedef void (*unity_pause_fn)(int);
-    typedef void (*unity_set_framerate_fn)(float, int);
-    void *h = r281_unity_handle();
-    if (h) {
-        unity_pause_fn up = (unity_pause_fn)dlsym(h, "UnityPause");
-        if (up) { up(0); printf("[R281] %s: UnityPause(0) 已调用\n", case_name); }
-        else printf("[R281] %s: dlsym(UnityPause)=NULL\n", case_name);
-        unity_set_framerate_fn usf = (unity_set_framerate_fn)dlsym(h, "UnitySetFrameRate");
-        if (usf) { usf(-1.0f, -1); printf("[R281] %s: UnitySetFrameRate(-1,-1) 已调用\n", case_name); }
-    }
-    r282_unityframework_resume(case_name);
-    r281_fix_unity_display_link(case_name);
-    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification
-                                                        object:nil];
-    CFRunLoopWakeUp(CFRunLoopGetMain());
-    printf("[R281] %s: UIApplicationDidBecomeActiveNotification 已投递 + CFRunLoopWakeUp\n", case_name);
-    fflush(stdout);
-}
-
-/* [R280] case=1：强制重建 CADisplayLink，挂 CommonModes + DefaultRunLoopMode */
-static void r279_install_probe(int force)
-{
-    if (g_r279_probe_installed && !force) return;
-    @try {
-        if (g_r279_dl) { [g_r279_dl invalidate]; g_r279_dl = nil; }
         R279VsyncProbe *probe = [[R279VsyncProbe alloc] init];  /* 常驻，MRC 故意不释放 */
         g_r279_dl = [CADisplayLink displayLinkWithTarget:probe selector:@selector(tick:)];
         NSRunLoop *rl = [NSRunLoop mainRunLoop];
@@ -240,11 +91,10 @@ static void r279_install_probe(int force)
         [g_r279_dl setPaused:NO];
         g_r279_probe_installed = 1;
         [UIApplication sharedApplication].idleTimerDisabled = YES;
-        printf("[R280] CADisplayLink 已%s挂到主 runloop(Common+Default)，idleTimerDisabled=YES\n",
-               force ? "重建" : "安装");
+        printf("[R283] 只读 CADisplayLink 探针已挂主 runloop(Common+Default)，idleTimerDisabled=YES\n");
         fflush(stdout);
     } @catch (NSException *e) {
-        printf("[R280] CADisplayLink 安装异常: %s\n", [[e reason] UTF8String]);
+        printf("[R283] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
         fflush(stdout);
     }
 }
@@ -259,34 +109,10 @@ static void r279_report_keepalive(int ticks)
     int dl = g_r279_dl_ticks;
     int delta = dl - g_r280_last_dl;
     g_r280_last_dl = dl;
-    printf("[R282] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s "
-           "boot_done=%d case1_fixes=%d case2_fixes=%d\n",
-           ticks, dl, delta, mbuf, g_boot_done, g_r280_case1_fixes, g_r280_case2_fixes);
+    /* [R283] 纯只读观测：不再投递任何生命周期通知或 Unity 恢复动作。 */
+    printf("[R283] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s boot_done=%d\n",
+           ticks, dl, delta, mbuf, g_boot_done);
     fflush(stdout);
-
-    /* ============ [R280] if 1 / if 2 直接修 ============ */
-    if (delta <= 0) {
-        /* 情况 1：iOS vsync 完全没到主线程 -> 重建 vsync 驱动 + 唤醒主 runloop */
-        g_r280_zero_rounds++;
-        if (g_r280_zero_rounds >= 2) {
-            g_r280_case1_fixes++;
-            printf("[R282] case=1: vsync 连续 %d 轮未到主线程，执行驱动恢复 #%d\n",
-                   g_r280_zero_rounds, g_r280_case1_fixes);
-            r279_install_probe(1);
-            [boot_find_window() setNeedsLayout];
-            r280_wake_unity("case=1");
-            g_r280_zero_rounds = 0;
-        }
-    } else {
-        /* 情况 2：vsync 正常到达主线程，但 Unity 帧回调没挂上 / Unity 处于 pause。
-           前 6 轮（30s）每 5s 重试，之后退避到每 30s，避免 Unity 已恢复后频繁投递生命周期通知。 */
-        g_r280_zero_rounds = 0;
-        if (g_r280_case2_fixes >= 6 && ticks % 300 != 0) return;
-        g_r280_case2_fixes++;
-        printf("[R282] case=2: vsync 已到主线程(+%d/5s)，执行 Unity 帧回调恢复 #%d\n",
-               delta, g_r280_case2_fixes);
-        r280_wake_unity("case=2");
-    }
 }
 
 static double boot_now(void)
@@ -348,7 +174,7 @@ static void boot_do_hide(void)
     boot_stop_timer();
     /* [R279] 不再 boot_stop_keepalive()：保留 100ms 主队列心跳作为事件源兜底，
        同时挂只读 CADisplayLink 探针观测 vsync 是否到达主线程。 */
-    r279_install_probe(0);
+    r279_install_probe();
     /* [R98] 淡出衔接：品牌页 0.35s 淡出再移除，让底层 Innersloth 动画 / NOS
        加载动画无缝露出来。改的只是销毁时机与动画 —— 页面实体、黑底 UIView、
        @"Among Us iOS Mod Loader by Aiden" 署名文字在显示期间始终存在（硬红线）。 */

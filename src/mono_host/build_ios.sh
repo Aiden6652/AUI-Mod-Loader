@@ -1193,6 +1193,26 @@ else
   echo "   [R266] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R283] 纯诊断插桩（0 行为改变）：给 BepInEx.Unity.IL2CPP.dll 的
+#   CollectionExtensions::WrapToIl2Cpp(IEnumerator) / Il2CppManagedEnumerator::.ctor /
+#   ::MoveNext 入口与 RET=1/0 加栈中立 Console.WriteLine 打点。
+# R282 真机已证明 WrapToIl2Cpp 注册了 Il2CppManagedEnumerator，但 NebulaLog.txt
+# 只有 37 字节文件头、屏上全黑；本插桩一次定死 Unity 到底有没有驱动加载协程。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll" ]; then
+  D283_PROJ="$ROOT/../../tools/patch_diag_r283/patch_diag_r283.csproj"
+  if [ -f "$D283_PROJ" ]; then
+    echo "   [R283] 协程驱动诊断插桩 WrapToIl2Cpp / IME::MoveNext（0 行为改变，幂等）..."
+    dotnet run --project "$D283_PROJ" -c Release -- \
+      "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll" || \
+      { echo "   [R283] ✗ 诊断插桩失败，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R283] ✗ 找不到 $D283_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R283] ✗ 缺 dotnet 或 BepInEx.Unity.IL2CPP.dll，拒绝产出" >&2; exit 1
+fi
+
 python3 - "$MONO_ROOT" "${BEPINEX_CORE_DIR:-}" "$BLOB" "$ROOT" "$FACADE_SHA_MARK" <<'PY'
 import sys, os, struct
 mono_root = sys.argv[1]
