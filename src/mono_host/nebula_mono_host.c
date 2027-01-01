@@ -3245,6 +3245,49 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                 int pc_noexec270 = pc_region_ok270 &&
                     (!(bpc270.protection & VM_PROT_EXECUTE) ||
                      !(bpc270.max_protection & VM_PROT_EXECUTE));
+                /* [R287] 真修 R285 引入的合法 JIT W^X 活锁：
+                   R286 真机铁证 [R286] UnityDL ts 每 5s 稳定 +5s(paused=0,stall=0/3)，
+                   display link 全程正常；但 IME ctor 后 fault 页 0x160810000 /
+                   0x169b2c000 prot=0x3(RW,X=0) max=0x7(含X) share=0 size=0x40000
+                   (Mono JIT 私有 256KB 代码块的瞬时 W^X 写窗口)，x16==PC，
+                   LR 页同属 JIT R-X，target=0x30a750250 是 ldr x16,#imm; br x16
+                   跳板 → R285 立即重定向到该跳板会跳回同一 RW 页，形成
+                   hits=1024/2048 活锁，卡死 MoveNext 调度与加载动画。
+                   真修：当前无 X 但 max 含 X 时先 spin 等 PC 页自身恢复 R-X，
+                   恢复后 PC 原样不动重跑原指令（等价执行，零跳过零伪造、
+                   零重定向）；仅等待超时确认持久不可执行才走 R270 等价重定向。 */
+                int r287_wx_ok = 0;
+                if (pc_noexec270 && pc_region_ok270 &&
+                    (bpc270.max_protection & VM_PROT_EXECUTE) &&
+                    !(bpc270.protection & VM_PROT_EXECUTE)) {
+                    for (int wr287 = 0; wr287 < 2500 && !r287_wx_ok; wr287++) {
+                        vm_address_t aw287 = (vm_address_t)pc270;
+                        vm_size_t sw287 = 0;
+                        vm_region_basic_info_data_64_t bw287;
+                        memset(&bw287, 0, sizeof(bw287));
+                        mach_msg_type_number_t cw287 = VM_REGION_BASIC_INFO_COUNT_64;
+                        mach_port_t ow287 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &aw287, &sw287,
+                                VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bw287,
+                                &cw287, &ow287) == KERN_SUCCESS &&
+                            pc270 >= aw287 && pc270 < aw287 + sw287 &&
+                            (bw287.protection & VM_PROT_EXECUTE)) {
+                            r287_wx_ok = 1;
+                        } else {
+                            struct timespec tw287 = {0, 2000000}; /* 2ms */
+                            nanosleep(&tw287, NULL);
+                        }
+                    }
+                    if (r287_wx_ok) {
+                        if (g_logfp) {
+                            fprintf(g_logfp,
+                                "[R287] 合法 JIT W^X 窗口已恢复 R-X，PC=0x%lx 原地重跑(零重定向/零跳过)\n",
+                                (unsigned long)pc270);
+                            fflush(g_logfp);
+                        }
+                        return;
+                    }
+                }
                 int pc_udf270 = 0;
                 if (!pc_zero270 && pc_region_ok270 &&
                     (bpc270.protection & VM_PROT_READ)) {
@@ -3412,6 +3455,22 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                     }
                                 }
                             }
+                        }
+                        /* [R287] 活锁熔断：同一 (LR,target) 确认对重定向 >= 8 次仍回到
+                           同一 RW/X=0 页，即为 JIT 跳板自循环（R286 hits=1024/2048），
+                           继续重定向只会卡死协程调度。此时不再改 PC，也不退回 LR
+                           （零跳过），仅记录一次并让原指令原地重试。 */
+                        if (confirmed270 && hits270 >= 8 &&
+                            (bpc270.max_protection & VM_PROT_EXECUTE)) {
+                            if (hits270 == 8 && g_logfp) {
+                                fprintf(g_logfp,
+                                    "[R287] JIT W^X 活锁熔断 lr=0x%lx target=0x%lx hits=%d "
+                                    "PC=0x%lx 原地重试(不重定向/不跳过)\n",
+                                    (unsigned long)lr270, (unsigned long)target270,
+                                    hits270, (unsigned long)pc270);
+                                fflush(g_logfp);
+                            }
+                            return;
                         }
                         /* [R272] 等价重定向到真实 bl 目标：LR/sp/寄存器全部不动，
                            与 PC 加载链逐指令一致，绝不退回 LR 跳过任何 AOT 调用。
@@ -6244,6 +6303,19 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R287] ===== 真修 R285 误伤合法 JIT W^X 窗口：先等 PC 页恢复 R-X + 活锁熔断 =====\n"
+             " R286 真机 BUILD=11baf77：UnityDL ts 每 5s 稳定 +5s(paused=0,stall=0/3)，\n"
+             " display link 全程正常、createDisplayLink 一次未触发；[R283-M]\n"
+             " WrapToIl2Cpp ENTER + IME ctor ENTER 已出，但 MoveNext 仍 0 次。\n"
+             " IME ctor 后突发 fault 风暴：0x160810000/0x169b2c000 prot=0x3(RW,X=0)\n"
+             " max=0x7(含X) share=0 size=0x40000(Mono JIT 私有 256KB 块瞬时 W^X 窗口)，\n"
+             " x16==PC，LR 页同属 JIT R-X，target=0x30a750250 是 ldr x16,#imm; br x16\n"
+             " 跳板 → R285 立即重定向到该跳板会跳回同一 RW 页，形成 hits=1024/2048\n"
+             " 活锁，卡死协程调度与加载动画。\n"
+             " 真修：①当前无 X 但 max 含 X 先 spin 等 PC 页恢复 R-X(最长 5s)，恢复后\n"
+             " PC 原样不动原地重跑(等价执行、零跳过零伪造、零重定向)；②同一\n"
+             " (LR,target) 确认对重定向 >=8 次仍回 RW 页即熔断，不再错误重定向\n"
+             " 也不退回 LR。不改不替换 UnityFramework、零跳过、与 PC 联机一致。\n");
         hlog("[host][R286] ===== 真修 Unity 原生 displayLink 停滞：时间戳检视 + 官方 createDisplayLink =====\n"
              " R285 真机 BUILD=23c8626：R272 坏跳转重定向命中 2 次(prot=0x3 max=0x3)，\n"
              " SIGBUS 消失、进程稳定心跳 ticks=1500 / vsync 120Hz；[R283-M]\n"
