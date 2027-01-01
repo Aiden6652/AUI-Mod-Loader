@@ -28,7 +28,7 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **`MAP_JIT` flipping**: segments switch between `vm_protect`, `prot=0x3 max=0x7 share=0`, and other states using a window page to reduce concurrency races.
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
-## Unified bad-branch dispatch (R260 – R281)
+## Unified bad-branch dispatch (R260 – R282)
 
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
