@@ -5064,19 +5064,19 @@ static long nebula_ps(void) { long ps = sysconf(_SC_PAGESIZE); return ps > 0 ? p
  *   -> SIGSEGV，native fault 指令 ldr w8,[x0,#8]（x0=method）。
  * 实证 R123(method==0 守卫) + R124a(缺失方法返回0) 都进了产物但未生效：
  *   method 不是 0，也不是"找不到"的坏桩，而是【非0野指针】——
- *   il2cpp_runtime_invoke 读 method+8(methodPointer) 时 method 页已不可读。
+ *   il2cpp_runtime_invoke 读 method+0(methodPointer) 所在 MethodInfo 页时已不可读。
  * 这是 Il2CppInterop 对 internal_from_handle 的 method 缓存(在 Type..cctor
  * 早期用 token 解析)在 iOS 上指向失效 native 内存，PC 端现场生成 interop 避开。
  *
  * 修法（参数有效性守卫·跨 AU 版本/设备/iOS 通用·成功路径零影响）：
  *   Il2CppInterop.Runtime.dll 的 il2cpp_runtime_invoke wrapper 在调 _Raw 前先调
- *   本函数校验 method 指向的页可读（且 method+8 同页可读）；不可读则返回 0，
+ *   本函数校验 method 指向的页可读（覆盖 method+0 与 +8）；不可读则返回 0，
  *   让 internal_from_handle 走其 IL 自带的 `dup/brtrue -> ldnull` null 分支安全返回。
  *   method 有效时本函数恒返回 1，_Raw 原样透传全部参数，行为与 PC 完全一致。
  *   不是跳过功能：仅在 native 指针已失效、原本必崩的异常路径上做安全降级。
  *
- * 正确性要点：vm_region_64 返回"地址 >= a 的第一个 region"，野指针落在 unmapped
- *   区时会返回一个 a'>a 的 region；必须校验 returned_base == 查询页基址，否则误判。 */
+ * 正确性要点（R294c 修正）：vm_region_64 返回"地址 >= a 的第一个 region"，
+ *   合法页可能落在 region 中间，故须校验 a <= page < a+sz 而非 a == page。 */
 __attribute__((visibility("default")))
 int nebula_method_readable(const void *method)
 {
@@ -5100,7 +5100,7 @@ int nebula_method_readable(const void *method)
        正确判据：page 必须落在 [a, a+sz) 内且该 region 可读。 */
     if (a > page || page >= a + sz) return 0;      /* 野指针落在 unmapped 区 */
     if (!(bi.protection & VM_PROT_READ)) return 0; /* execute-only 页不可读 */
-    /* 实测读 method[0..16)（MethodInfo 头 + methodPointer@+8），
+    /* 实测读 method[0..16)（覆盖 methodPointer@+0 与 invoker_method@+8），
        比纯页属性更可靠：跨页尾部若下一页不可读，vm_read_overwrite 只读到 8 字节。 */
     uint64_t probe[2] = {0, 0};
     vm_size_t out = 0;
@@ -5109,20 +5109,28 @@ int nebula_method_readable(const void *method)
     return out == 16;
 }
 
-/* [R295] 通用 MethodInfo 重绑定（R245 家族系统性真修）。
-   历史真机证据：iOS 上部分 Unity native 方法的 baked MethodInfo* 非 0 且页可读，
-   但 methodPointer(@+8)==0 未绑定 → il2cpp_runtime_invoke 返回 0 → 调用方
-   il2cpp_object_unbox(0)/ldobj 抛 NullReferenceException（R290/R292/R293/R294c
-   一路从 Transform.SetParent 推进到 UnityEngine.Object.op_Inequality 均此根因族）。
-   正常路径（methodPointer 非 0）零开销原样返回，语义与 PC 完全一致；
-   仅在未绑定的异常路径用 IL2CPP 官方导出按名重解析已绑定 MethodInfo*，
-   不跳过功能、不伪造返回值、不改不替换 UnityFramework。 */
+/* 代码指针可读性实测：只读 16 字节，不改任何内存权限。 */
+static int nebula_code_ok(const void *p)
+{
+    if (!p) return 0;
+    unsigned char probe[16];
+    vm_size_t out = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)(uintptr_t)p,
+                             sizeof(probe), (vm_address_t)probe, &out) == KERN_SUCCESS
+           && out == sizeof(probe);
+}
+
+/* [R298] 通用 MethodInfo 重绑定（真修偏移）。
+   IL2CPP MethodInfo 第 0 个成员才是 methodPointer，+8 是 invoker_method
+   （见 src/il2cpp/hook.c:96，本项目指针替换型 hook 真机实测成立）。
+   R291–R297 全部误读 method+8，导致 R295/R297 判据恒真、重绑定一次未触发。
+   本版改判 method+0：已绑定则原样返回（正常路径零语义变化）；未绑定时按
+   IL2CPP 官方导出按名重解析，仅当候选的 method+0 已绑定可读才替换；
+   无更好候选则原样返回，绝不引入新退化。零跳过、零伪造、不改 UnityFramework。 */
 __attribute__((visibility("default")))
 const void *nebula_method_resolve(const void *method)
 {
-    if (!method) return NULL;
-    if (!nebula_method_readable(method)) return NULL;
-    const void *mp = *(const void * const *)((const char *)method + 8);
+    if (!method || !nebula_method_readable(method)) return NULL;
 
     typedef const char *(*fn_get_name)(const void *);
     typedef const void *(*fn_get_decl)(const void *);
@@ -5139,55 +5147,51 @@ const void *nebula_method_resolve(const void *method)
         p_argc   = (fn_get_argc)dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
         p_byname = (fn_by_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
         resolved = 1;
-        hlog("[R295] il2cpp 符号: get_name=%p get_decl=%p get_argc=%p by_name=%p",
+        hlog("[R298] il2cpp 符号: get_name=%p get_decl=%p get_argc=%p by_name=%p\n",
              (void *)p_name, (void *)p_decl, (void *)p_argc, (void *)p_byname);
     }
 
-    /* [R297] R295 真机证 methodPointer==0 的判据一次未命中：baked mp 非 0 但
-       il2cpp_runtime_invoke 仍返回 0（op_Inequality NRE）。改按「mp 非 0 且
-       指向可读代码页」判绑定；未绑定/野指针时用 IL2CPP 官方按名 API 重解析，
-       仅当 fix 的 mp 可读且非 0 才替换，正常路径仍原样返回 method。 */
-    unsigned char mp_probe[16];
-    int mp_ok = mp && vm_read_overwrite(mach_task_self(), (vm_address_t)mp,
-                                        sizeof(mp_probe), (vm_address_t)mp_probe, NULL) == KERN_SUCCESS;
-    if (!op_diag && p_name) {
-        const char *n = p_name(method);
-        if (n && (strcmp(n, "op_Inequality") == 0 || strcmp(n, "op_Equality") == 0)) {
-            const void *k = p_decl ? p_decl(method) : NULL;
-            int a = p_argc ? p_argc(method) : -1;
-            const void *f = (k && p_byname && a >= 0) ? p_byname(k, n, a) : NULL;
-            const void *fm = (f && nebula_method_readable(f))
-                ? *(const void * const *)((const char *)f + 8) : NULL;
-            hlog("[R297] op 诊断 %s argc=%d klass=%p method=%p mp=%p mp_ok=%d byname=%p fmp=%p\n",
-                 n, a, k, method, mp, mp_ok, f, fm);
-            op_diag = 1;
-        }
+    const void *mp0 = *(const void * const *)((const char *)method + 0);
+    const void *mp8 = *(const void * const *)((const char *)method + 8);
+    int mp0_ok = nebula_code_ok(mp0);
+
+    const char *name = p_name ? p_name(method) : NULL;
+    const void *klass = p_decl ? p_decl(method) : NULL;
+    int argc = p_argc ? p_argc(method) : -1;
+
+    if (!op_diag && name && (strcmp(name, "op_Inequality") == 0 || strcmp(name, "op_Equality") == 0
+                             || strcmp(name, "get_transform") == 0)) {
+        const void *f = (klass && p_byname && argc >= 0) ? p_byname(klass, name, argc) : NULL;
+        const void *f0 = (f && nebula_method_readable(f))
+            ? *(const void * const *)((const char *)f + 0) : NULL;
+        hlog("[R298] 真值 %s argc=%d klass=%p method=%p mp0=%p mp0ok=%d mp8=%p byname=%p fmp0=%p\n",
+             name, argc, klass, method, mp0, mp0_ok, mp8, f, f0);
+        op_diag = 1;
     }
-    if (mp_ok) return method;                    /* 正常路径：与 PC 完全一致 */
-    if (!p_name || !p_decl || !p_argc || !p_byname) return mp ? method : NULL;
-    const char *name = p_name(method);
-    const void *klass = p_decl(method);
-    int argc = p_argc(method);
-    if (!name || !klass || argc < 0) return mp ? method : NULL;
-    const void *fix = p_byname(klass, name, argc);
-    if (fix && fix != method && nebula_method_readable(fix)) {
-        const void *fmp = *(const void * const *)((const char *)fix + 8);
-        unsigned char fprobe[16];
-        if (fmp && vm_read_overwrite(mach_task_self(), (vm_address_t)fmp,
-                                     sizeof(fprobe), (vm_address_t)fprobe, NULL) == KERN_SUCCESS) {
-            hlog("[R295] rebind %s argc=%d klass=%p: %p(mp=%p) -> %p(mp=%p)",
-                 name, argc, klass, method, mp, fix, fmp);
-            return fix;
+
+    if (mp0_ok) return method;                   /* 正常路径：与 PC 完全一致 */
+
+    if (name && klass && argc >= 0 && p_byname) {
+        const void *fix = p_byname(klass, name, argc);
+        if (fix && fix != method && nebula_method_readable(fix)) {
+            const void *fmp0 = *(const void * const *)((const char *)fix + 0);
+            if (nebula_code_ok(fmp0)) {
+                hlog("[R298] rebind %s argc=%d: %p(mp0=%p) -> %p(mp0=%p)\n",
+                     name, argc, method, mp0, fix, fmp0);
+                return fix;
+            }
         }
+        hlog("[R298] rebind 失败 %s argc=%d orig=%p mp0=%p fix=%p\n",
+             name, argc, method, mp0, fix);
     }
-    hlog("[R295] rebind 失败 %s argc=%d orig=%p mp=%p fix=%p", name, argc, method, mp, fix);
-    return mp ? method : NULL;
+    return method;                               /* 无更好候选：保持原样，零退化 */
 }
 
 /* [R291] 宿主侧可靠指针/方法诊断：走 hlog 直接落 nebula_host.txt。
    R290 真机证明 Console.WriteLine(string,object) 在本 iOS Mono 上把 boxed IntPtr
    格式化成空串（打点行只剩 "ptr="），故诊断改由宿主导出函数完成。
-   只读 method+8（IL2CPP MethodInfo::methodPointer），且仅在页可读时读取，零解引用野指针。 */
+   只读 method+0（IL2CPP MethodInfo::methodPointer，见 hook.c:96）与 +8（invoker），
+   且仅在页可读时读取，零解引用野指针。 */
 __attribute__((visibility("default")))
 void nebula_diag_p(const char *tag, const void *p)
 {
@@ -5198,8 +5202,11 @@ __attribute__((visibility("default")))
 void nebula_diag_m(const char *tag, const void *method, const void *obj)
 {
     int readable = nebula_method_readable(method);
-    const void *mp = NULL;
-    if (readable && method) mp = *(const void * const *)((const char *)method + 8);
+    const void *mp = NULL, *inv = NULL;
+    if (readable && method) {
+        mp = *(const void * const *)((const char *)method + 0);
+        inv = *(const void * const *)((const char *)method + 8);
+    }
     int prot = -1, maxp = -1, share = -1;
     if (method) {
         long ps = nebula_ps();
@@ -5215,8 +5222,8 @@ void nebula_diag_m(const char *tag, const void *method, const void *obj)
             prot = bi.protection; maxp = bi.max_protection; share = bi.shared;
         }
     }
-    hlog("[R294] %s method=%p readable=%d methodPointer=%p pageProt=%d pageMax=%d share=%d obj=%p\n",
-         tag ? tag : "?", method, readable, mp, prot, maxp, share, obj);
+    hlog("[R298] %s method=%p readable=%d methodPointer=%p invoker=%p pageProt=%d pageMax=%d share=%d obj=%p\n",
+         tag ? tag : "?", method, readable, mp, inv, prot, maxp, share, obj);
 }
 
 static int nebula_is_tramp(uintptr_t base) {
@@ -6534,14 +6541,16 @@ static void *boot_thread_impl(void *arg) {
              " 2) UnityEngine.Object::op_Inequality/op_Equality 的 baked 静态字段不可读时按\n"
              " Il2CppClassPointerStore<UnityEngine.Object>.NativeClassPtr 按名重解析回写。\n"
              " 正常路径零语义变化、零跳过零伪造、不改不替换 UnityFramework、与 PC 原生联机一致。\n");
-        hlog("[host][R297] ===== R295 真机重绑定 0 次命中，判据由 mp==0 升级为 mp 可读 =====\n"
-             " R295 真机：心跳正常、无 SIGABRT，但 NRE 仍死在 UnityEngine.Object.op_Inequality；\n"
-             " [R295] il2cpp 符号/rebind 一次未触发 -> 说明 baked methodPointer 非 0，\n"
-             " 「mp==0 未绑定」的根因假设不成立，需定死 invoke 返回 0 的真实原因。\n"
-             " R297：nebula_method_resolve 仅在 mp 指向可读页时才视为已绑定；野指针或\n"
-             " 未绑定时用 IL2CPP 官方按名 API 重解析可读 fmp 才替换，且首次遇到\n"
-             " op_Inequality/op_Equality 打 [R297] op 诊断(method/mp/byname/fmp)。\n"
-             " 正常路径原样返回、零跳过零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
+        hlog("[host][R298] ===== 偏移真修：MethodInfo::methodPointer 在 +0 而非 +8 =====\n"
+             " 复盘发现 R291–R297 全部误读 method+8（invoker_method），而本项目\n"
+             " src/il2cpp/hook.c:96 真机实测「MethodInfo 第 0 个成员才是 methodPointer」。\n"
+             " 因此 R294c 打点的 methodPointer 实为 invoker，R295/R297 判据恒真、\n"
+             " 两层重绑定一次未触发（[R295] il2cpp 符号 0 次即铁证）。\n"
+             " R298 改判 method+0：已绑定且指向可读代码页则原样返回（正常路径零变化）；\n"
+             " 未绑定则用 IL2CPP 官方按名 API 重解析，仅当候选 +0 绑定可读才替换；\n"
+             " 无更好候选保持原样不引入退化。首次遇 op_Inequality/op_Equality/\n"
+             " get_transform 打 [R298] 真值(mp0/mp0ok/mp8/byname/fmp0)，nebula_diag_m\n"
+             " 同步打印 +0/+8。零跳过零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"
