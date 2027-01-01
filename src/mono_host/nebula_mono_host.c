@@ -3235,8 +3235,16 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         &cpc270, &opc270) == KERN_SUCCESS &&
                     pc270 >= apc270 && pc270 < apc270 + spc270;
                 int pc_unmapped270 = !pc_region_ok270;
+                /* [R285] 真修 R284 漏网：R284 真机 fault 页 prot=0x3(RW,X=0)
+                   max=0x7(含X)，旧判据只看 max_protection 导致 pc_noexec270=0，
+                   五选一异常证据全落空、总入口不接而转发 mono handler 崩。
+                   取指 SIGBUS 的真实成因是当前 protection 无 X（无论 max 是否含 X），
+                   因此改判 protection 或 max 任一无 X 即为不可执行落点。
+                   护栏不变：仍需 x16/x17==PC + LR 页 R-X + LR-4 合法 bl/blr +
+                   target 页 R-X 且指令有效，合法 JIT W^X 取指 fault 零误伤。 */
                 int pc_noexec270 = pc_region_ok270 &&
-                    !(bpc270.max_protection & VM_PROT_EXECUTE);
+                    (!(bpc270.protection & VM_PROT_EXECUTE) ||
+                     !(bpc270.max_protection & VM_PROT_EXECUTE));
                 int pc_udf270 = 0;
                 if (!pc_zero270 && pc_region_ok270 &&
                     (bpc270.protection & VM_PROT_READ)) {
@@ -6236,6 +6244,18 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R285] ===== 真修坏跳转总入口漏网：取指不可执行判据改看当前 protection =====\n"
+             " R284 真机 BUILD=26c3f4c9：R283 非法 IL 消失，[R283-M] WrapToIl2Cpp ENTER\n"
+             " 首次真实打出 -> LoadPatch.Prefix 已到 StartCoroutine 参数包装；但\n"
+             " IME ctor / MoveNext 0 次，心跳停 ticks=50，末段 SIGBUS 崩：\n"
+             " fault页=0x14d018000 prot=0x3(RW,X=0) max=0x7(含X) sig=10，\n"
+             " x17==PC=0x14d01a5e0，lr=0x11843e108(R-X 可执行段)。\n"
+             " 根因：R270 总入口 pc_noexec270 只看 max_protection(0x7 含X)，\n"
+             " 而取指 SIGBUS 由当前 protection(0x3 无X) 触发，五选一异常证据全落空，\n"
+             " 总入口不接而转发 mono handler 崩（R255b 同族漏网复现）。\n"
+             " 真修：pc_noexec270 改判 protection 或 max 任一无 X；护栏不变\n"
+             " (x16/x17==PC + LR页R-X + LR-4解 bl/blr + target页R-X且指令有效)，\n"
+             " 等价重定向到原 AOT 目标、LR 不动、不跳过零伪造、合法 JIT W^X 零误伤。\n");
         hlog("[host][R284] ===== 修 R283 诊断插桩非法 IL(pop 弹空栈) + 镜像符号化最近基址 =====\n"
              " R283 真机铁证(BUILD=bbde872)：LoadPatch.Prefix -> WrapToIl2Cpp 一进入即抛\n"
              " InvalidProgramException: IL_000a: pop；Console.WriteLine(string) 返回 void，\n"

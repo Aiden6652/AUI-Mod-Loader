@@ -10,7 +10,7 @@
 
 | Marker | Meaning | Action |
 |---|---|---|
-| `[host][R284]` | Host version banner | Confirm you are testing the current build |
+| `[host][R285]` | Host version banner | Confirm you are testing the current build |
 | `[R284] heartbeat` | Read-only 100ms main-queue heartbeat + 120Hz vsync probe; no Unity resume notifications posted |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx patch progress reached the end | Normal |
