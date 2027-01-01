@@ -29,7 +29,6 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 - **处理器兜底**：取指 fault 时按页属性判断是否需要翻回 RX，上限 4096 次；每次打印 `[R261] 取指fault` 便于定死漏网路径。
 
 ## 坏跳转总处置（R260 – R294）
-
 真机中 AOT 代码会被间接劫持，跳到全 0 或垃圾数据页取指。判据逐步收敛为：
 
 | 条件 | 说明 |
@@ -72,3 +71,7 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 
 - 仍无发布候选；真机在 `Chainloader startup complete` 之后仍需继续验证完整启动流程。
 - 仿真与桌面冒烟测试不能替代真机验收，AOT 坏跳转与 W^X 竞态只在真机出现。
+
+## MethodInfo 可读性守卫（R125 → R294c）
+
+`vm_region_64` 只返回「≥ 查询地址的第一个 region 起点」，故判据须验 `a <= page < a+sz` 而非 `a == page`，并以 `vm_read_overwrite` 实测 16 字节（含 `methodPointer@+8`）为准；R294c 前两者误判一度使 `il2cpp_runtime_invoke` 恒返回 0。

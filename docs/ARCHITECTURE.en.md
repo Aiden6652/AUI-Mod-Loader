@@ -29,7 +29,6 @@ iOS enforces W^X on executable pages; UnityFramework `__TEXT` is a signed R-X pa
 - **Handler fallback**: on instruction-fetch faults, checks page protection to decide whether to flip back to RX, up to 4096 times; logs `[R261] 取指fault` for path tracing.
 
 ## Unified bad-branch dispatch (R260 – R294)
-
 On device, AOT code can be hijacked and fetch instructions from zeroed or garbage data pages. The criteria converged to:
 
 | Condition | Meaning |
@@ -72,3 +71,7 @@ R266 raised the bad-branch cap from 256 to **4096**, matching the R261 instructi
 
 - Still no release candidate. On-device verification past `Chainloader startup complete` into the full game startup flow is ongoing.
 - Emulation and desktop smoke tests cannot replace on-device verification; AOT bad branches and W^X races only appear on device.
+
+## MethodInfo readability guard (R125 → R294c)
+
+`vm_region_64` returns the first region start at or above the queried address, so the check must be `a <= page < a+sz` (not `a == page`), plus a 16-byte `vm_read_overwrite` probe covering `methodPointer@+8`; before R294c this misclassification made `il2cpp_runtime_invoke` always return 0.
