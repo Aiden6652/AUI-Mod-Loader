@@ -2,7 +2,7 @@
 
 [English](STATUS.en.md) · [한국어](STATUS.ko.md)
 
-> 最近更新：2027-01-01 / R281
+> 最近更新：2027-01-01 / R282
 
 ## 测试环境
 
@@ -28,6 +28,7 @@
 | R267 | R266 真机关低电量模式复测：`PatchAll seq=339 ok=330`、`Chainloader startup complete`、283/4096 次坏跳转重定向、`ArgumentException` 消失；暴露 `UnityAction`2.op_Addition` 的 null `this` NRE 与 PC 落 UDF 数据页崩溃 |
 | R268 | R267 真机复测暴露 Cecil IL 回归：`brtrue -> orig` 跳过 R266 前缀，`TryCast[Object]` `ArgumentException` 重现并触发 4096/4096 坏跳转连锁；已修注入顺序与最终 IL 栈校验 |
 | R269 | R268 真机 `BUILD=eb68073b3ba4`：`Error loading [NebulaLoader]` 彻底消失、`mono_runtime_invoke` 无托管异常、`PatchAll seq=339 ok=330`、`Chainloader startup complete`、`sceneLoaded` 触发 NOS 加载协程；同一 AOT `bl` 以 +0x790 步长扫过 1MB 匿名数据区 565/4096 次后 PC 落指针数据页漏网 UNKNOWN，已加 `(LR,target)` 重复确认，待复测 |
+| R282 | 改用官方 `-[UnityFramework pause:false]` 真解 UnityPause，KVC 恢复 appController._displayLink；不改不替换 UnityFramework、不用自写 BRK，待真机验证 NOS 加载动画 |
 | R281 | R280 实证 UnityPause dlsym 全 NULL、case=2 未真修；改 dlopen UnityFramework 取符号并 KVC 恢复 UnityAppController._displayLink，待真机验证 NOS 加载动画出现 |
 | R280 | R279 心跳/vsync 探针升级为 if 分支自动修：case=1 重建 vsync 驱动、case=2 恢复 Unity 帧回调；全官方原生 API，零行为降级，待真机验证黑屏恢复 |
 | R278 | 排除 iPad 尺寸导致 NOS 加载动画出屏；R278 纯 mach t0 PC 高频脉冲（125×8ms）区分 Unity 在跑帧与停帧，零行为改变，待真机判定黑屏根因 |
