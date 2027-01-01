@@ -2,6 +2,10 @@
 // [R303] 加转换结果磁盘/内存缓存，热启动跳过 LZMA 全量解压与重打包
 // [R304] 真机 R302 转换正确但仍报 Build target=5：__args[0] 写回未传到 IL2Cpp 原生加载链；
 //        改为 Prefix 短路 + 强类型委托直调 LoadFromMemory_Internal，新数组作为真实实参传入
+// [R306] 真机 R305：AssetBundle 平台转换已真通（188096527 bytes 加载成功），但 iOS
+//        UnityFramework 的 icall 表被裁剪，同步 LoadAsset_Internal /
+//        LoadAssetWithSubAssets_Internal 根本不存在，只有异步版本与 GetResult/allAssets；
+//        Prefix 短路这两个缺失的同步 icall，改走异步原生 icall + 同步取结果。
 //
 // 背景（R301 真机）：
 //   R301 恢复 UnityEngine.Object cctor 后加载器链已通、NOS 加载动画已播，
@@ -30,7 +34,7 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace IceInEx
 {
-    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.2.0")]
+    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.3.0")]
     public class AssetBundleFixPlugin : BasePlugin
     {
         internal static ManualLogSource L;
@@ -38,6 +42,18 @@ namespace IceInEx
         // R304：绑定未走 Harmony __args 写回的原始内部加载函数，新数组作为委托实参直传
         internal delegate object LoadInternalDelegate(Il2CppStructArray<byte> bytes, uint crc);
         internal static LoadInternalDelegate DirectLoadInternal;
+
+        // R306：iOS icall 表只有异步版本，绑定异步原生 icall + 同步取结果
+        internal delegate UnityEngine.AssetBundleRequest LoadAssetAsyncDelegate(
+            UnityEngine.AssetBundle bundle, string name, Type type);
+        internal delegate object GetAssetDelegate(UnityEngine.AssetBundleRequest req);
+        internal delegate UnityEngine.AssetBundleRequest LoadSubAssetsAsyncDelegate(
+            UnityEngine.AssetBundle bundle, string name, Type type);
+        internal delegate object GetAllAssetsDelegate(UnityEngine.AssetBundleRequest req);
+        internal static LoadAssetAsyncDelegate DirectLoadAssetAsync;
+        internal static GetAssetDelegate DirectGetAsset;
+        internal static LoadSubAssetsAsyncDelegate DirectLoadSubAssetsAsync;
+        internal static GetAllAssetsDelegate DirectGetAllAssets;
 
         public override void Load()
         {
@@ -81,8 +97,74 @@ namespace IceInEx
                         LogMsg("[R302] patched " + m);
                     }
                 }
-                LogMsg("[R302/R303/R304] ready, patched=" + count +
-                    ", direct=" + (DirectLoadInternal != null) + ", cache=" + (Paths.CachePath ?? "(null)"));
+                // [R306] iOS UnityFramework 裁剪了同步 LoadAsset_Internal /
+                // LoadAssetWithSubAssets_Internal，但异步版本与 GetResult/allAssets icall 存在。
+                int icallFixes = 0;
+                foreach (MethodInfo m in ab.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance))
+                {
+                    ParameterInfo[] ps = m.GetParameters();
+                    if (ps.Length != 2 || ps[0].ParameterType != typeof(string) || ps[1].ParameterType != typeof(Type)) continue;
+                    if (m.Name == "LoadAssetAsync_Internal" && DirectLoadAssetAsync == null)
+                    {
+                        try
+                        {
+                            DirectLoadAssetAsync = (LoadAssetAsyncDelegate)Delegate.CreateDelegate(
+                                typeof(LoadAssetAsyncDelegate), m);
+                            LogMsg("[R306] 已绑定异步 icall " + m);
+                        }
+                        catch (Exception e) { LogMsg("[R306] 绑定 LoadAssetAsync_Internal 失败: " + e.Message); }
+                    }
+                    else if (m.Name == "LoadAssetWithSubAssetsAsync_Internal" && DirectLoadSubAssetsAsync == null)
+                    {
+                        try
+                        {
+                            DirectLoadSubAssetsAsync = (LoadSubAssetsAsyncDelegate)Delegate.CreateDelegate(
+                                typeof(LoadSubAssetsAsyncDelegate), m);
+                            LogMsg("[R306] 已绑定异步 icall " + m);
+                        }
+                        catch (Exception e) { LogMsg("[R306] 绑定 LoadAssetWithSubAssetsAsync_Internal 失败: " + e.Message); }
+                    }
+                    else if (m.Name == "LoadAsset_Internal")
+                    {
+                        harmony.Patch(m, prefix: new HarmonyMethod(typeof(BundlePrefix), nameof(BundlePrefix.LoadAssetPrefix)));
+                        icallFixes++;
+                        LogMsg("[R306] patched 缺失同步 icall " + m);
+                    }
+                    else if (m.Name == "LoadAssetWithSubAssets_Internal")
+                    {
+                        harmony.Patch(m, prefix: new HarmonyMethod(typeof(BundlePrefix), nameof(BundlePrefix.LoadSubAssetsPrefix)));
+                        icallFixes++;
+                        LogMsg("[R306] patched 缺失同步 icall " + m);
+                    }
+                }
+                Type reqType = typeof(UnityEngine.AssetBundleRequest);
+                {
+                    PropertyInfo assetProp = reqType.GetProperty("asset", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (assetProp != null)
+                    {
+                        try
+                        {
+                            DirectGetAsset = (GetAssetDelegate)Delegate.CreateDelegate(typeof(GetAssetDelegate), assetProp.GetGetMethod(true));
+                            LogMsg("[R306] 已绑定 AssetBundleRequest.get_asset");
+                        }
+                        catch (Exception e) { LogMsg("[R306] 绑定 get_asset 失败: " + e.Message); }
+                    }
+                    PropertyInfo allProp = reqType.GetProperty("allAssets", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (allProp != null)
+                    {
+                        try
+                        {
+                            DirectGetAllAssets = (GetAllAssetsDelegate)Delegate.CreateDelegate(typeof(GetAllAssetsDelegate), allProp.GetGetMethod(true));
+                            LogMsg("[R306] 已绑定 AssetBundleRequest.get_allAssets");
+                        }
+                        catch (Exception e) { LogMsg("[R306] 绑定 get_allAssets 失败: " + e.Message); }
+                    }
+                }
+                LogMsg("[R302/R303/R304/R306] ready, patched=" + count +
+                    ", direct=" + (DirectLoadInternal != null) +
+                    ", icallFixes=" + icallFixes +
+                    ", async=" + (DirectLoadAssetAsync != null && DirectGetAsset != null) +
+                    ", cache=" + (Paths.CachePath ?? "(null)"));
             }
             catch (Exception e)
             {
@@ -166,6 +248,53 @@ namespace IceInEx
                 AssetBundleFixPlugin.LogMsg("[R302/R303/R304] prefix 异常，原样透传: " + e);
             }
             return true;
+        }
+
+        // [R306] iOS icall 表缺少同步 LoadAsset_Internal；
+        // 走真实存在的 LoadAssetAsync_Internal + AssetBundleRequest.get_asset（GetResult icall）同步取结果。
+        public static bool LoadAssetPrefix(UnityEngine.AssetBundle __instance, string name, Type type, ref object __result)
+        {
+            var asyncLoad = AssetBundleFixPlugin.DirectLoadAssetAsync;
+            var getter = AssetBundleFixPlugin.DirectGetAsset;
+            if (__instance == null || asyncLoad == null || getter == null) return true;
+            try
+            {
+                var req = asyncLoad(__instance, name, type);
+                object asset = req != null ? getter(req) : null;
+                __result = asset;
+                AssetBundleFixPlugin.LogMsg("[R306] LoadAsset_Internal → 异步 icall 同步取结果: " +
+                    name + " (" + (type == null ? "?" : type.Name) + ") -> " +
+                    (asset == null ? "null" : asset.GetType().Name));
+                return false;
+            }
+            catch (Exception e)
+            {
+                AssetBundleFixPlugin.LogMsg("[R306] LoadAssetPrefix 异常，原样透传: " + e);
+                return true;
+            }
+        }
+
+        // [R306] 同理补同步 LoadAssetWithSubAssets_Internal（iOS 只有 Async 版本）
+        public static bool LoadSubAssetsPrefix(UnityEngine.AssetBundle __instance, string name, Type type, ref object __result)
+        {
+            var asyncLoad = AssetBundleFixPlugin.DirectLoadSubAssetsAsync;
+            var getter = AssetBundleFixPlugin.DirectGetAllAssets;
+            if (__instance == null || asyncLoad == null || getter == null) return true;
+            try
+            {
+                var req = asyncLoad(__instance, name, type);
+                object assets = req != null ? getter(req) : null;
+                __result = assets;
+                AssetBundleFixPlugin.LogMsg("[R306] LoadAssetWithSubAssets_Internal → 异步 icall 同步取结果: " +
+                    name + " (" + (type == null ? "?" : type.Name) + ") -> " +
+                    (assets == null ? "null" : assets.GetType().Name));
+                return false;
+            }
+            catch (Exception e)
+            {
+                AssetBundleFixPlugin.LogMsg("[R306] LoadSubAssetsPrefix 异常，原样透传: " + e);
+                return true;
+            }
         }
     }
 }
