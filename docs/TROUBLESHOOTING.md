@@ -10,8 +10,8 @@
 
 | 标记 | 含义 | 处理 |
 |---|---|---|
-| `[host][R285]` | 宿主版本 banner | 确认测的是当前包 |
-| `[R284] 心跳` | 只读 100ms 主队列心跳 + 120Hz vsync 探针，不再投递任何 Unity 恢复通知 |
+| `[host][R286]` | 宿主版本 banner | 确认测的是当前包 |
+| `[R286] 心跳` / `[R286] UnityDL` | 只读 100ms 主队列心跳 + 120Hz vsync 探针，不再投递任何 Unity 恢复通知 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
 | `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |

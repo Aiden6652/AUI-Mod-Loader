@@ -6244,6 +6244,17 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R286] ===== 真修 Unity 原生 displayLink 停滞：时间戳检视 + 官方 createDisplayLink =====\n"
+             " R285 真机 BUILD=23c8626：R272 坏跳转重定向命中 2 次(prot=0x3 max=0x3)，\n"
+             " SIGBUS 消失、进程稳定心跳 ticks=1500 / vsync 120Hz；[R283-M]\n"
+             " WrapToIl2Cpp ENTER + IME ctor ENTER 首次真实打出，但 MoveNext 仍 0 次、\n"
+             " t0 仍 120/125 停 mach_msg2_trap -> 协程已构造，Unity 未推进原生帧。\n"
+             " R282 已证 _displayLink paused=0，但其 timestamp 是否推进未测。\n"
+             " R286：心跳每 5s 只读 [UnityAppController _displayLink].timestamp/paused\n"
+             " 及 repaint/createDisplayLink 响应；连续 3 轮 timestamp 不增长则调官方\n"
+             " -[UnityAppController createDisplayLink] 恢复 Unity 原生帧驱动(最多 2 次)。\n"
+             " 不改不替换 UnityFramework 二进制、不写 ivar、不投生命周期通知、\n"
+             " 不跳过任何加载步骤、零伪造、与 PC 联机一致。\n");
         hlog("[host][R285] ===== 真修坏跳转总入口漏网：取指不可执行判据改看当前 protection =====\n"
              " R284 真机 BUILD=26c3f4c9：R283 非法 IL 消失，[R283-M] WrapToIl2Cpp ENTER\n"
              " 首次真实打出 -> LoadPatch.Prefix 已到 StartCoroutine 参数包装；但\n"

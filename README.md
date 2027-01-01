@@ -1,6 +1,6 @@
 # Ice star
 
-> **当前版本：R285（2027-01-01，开发中，无发布候选）**
+> **当前版本：R286（2027-01-01，开发中，无发布候选）**
 > 在 iOS 上注入单个 dylib，为 AOT IL2CPP 游戏加载 BepInEx 6 托管链与 HarmonyX 模组。
 > 不改 IPA、不改模组 DLL、不改 PC 原生联机。
 
@@ -30,7 +30,7 @@ Ice star 是非越狱 iOS 上的 BepInEx/IL2CPP 模组加载宿主。游戏本�
 | R268 | 修 R267 IL 回归：null `this` 守卫的 `brtrue` 跳过 R266 `NativeClassPtr` 回退前缀导致 `TryCast[Object]` `ArgumentException` 重现；改为先插前缀再插守卫且 `brtrue` 落前缀首条，最终 IL 布局上重跑栈校验 |
 | R269 | R268 真机托管层全通（`Error loading [NebulaLoader]` 消失）；新增 `(LR,target)` 坏跳转对重复确认，同一 AOT `bl` 命中 4 次后不再依赖 PC 处字节内容，修 565 次后 PC 落指针数据页的漏网 |
 | R270 | 坏跳转收拢为 fault handler 顶部统一总处置：兼容 `x16/x17 == PC`、五选一 PC 异常证据（全 0 / `max` 无 X / 页未映射 / UDF / 已确认对）、LR 与目标不限 image、target 瞬时 W^X spin 复查；`(LR,target)` 命中 ≥2 次即确认、64 槽、确认对不受 4096 配额限制，一次堵死后续落点容貌变化 |
-| R285 | R284 真机(`BUILD=26c3f4c9`)确认 `[R283-M] WrapToIl2Cpp ENTER` 首次真实打出，`LoadPatch.Prefix` 已到 `StartCoroutine` 参数包装，但 `IME ctor`/`MoveNext` 0 次、心跳停 `ticks=50`，末段 SIGBUS：`prot=0x3(RW,X=0) max=0x7(含X)`、`x17==PC=0x14d01a5e0`、`lr=0x11843e108`。真修 R270 坏跳转总入口 `pc_noexec270` 只查 `max_protection` 的漏网：改判当前 `protection` 或 `max` 任一无 X，等价重定向到 `LR-4` 解出的原 AOT 目标；护栏不变、零跳过零伪造、合法 JIT W^X 零误伤、不改不替换 UnityFramework、与 PC 联机一致 |
+| R286 | R285 真机(`BUILD=23c8626`)确认 `[R272]` 坏跳转重定向命中 2 次(`prot=0x3 max=0x3`)、SIGBUS 消失、心跳稳定 `ticks=1500`、`[R283-M] WrapToIl2Cpp ENTER` + `IME ctor ENTER` 首次打出，但 `MoveNext` 仍 0 次、t0 仍 120/125 停 `mach_msg2_trap` → 协程已构造而 Unity 未推进原生帧。心跳每 5s 只读 `[UnityAppController _displayLink].timestamp/paused`，连续 3 轮时间戳停滞才调官方 `-[UnityAppController createDisplayLink]` 恢复原生帧驱动（最多 2 次）；不改不替换 UnityFramework、不写 ivar、不投生命周期通知、零跳过零伪造、与 PC 联机一致 |\n| R285 | R284 真机(`BUILD=26c3f4c9`)确认 `[R283-M] WrapToIl2Cpp ENTER` 首次真实打出，`LoadPatch.Prefix` 已到 `StartCoroutine` 参数包装，但 `IME ctor`/`MoveNext` 0 次、心跳停 `ticks=50`，末段 SIGBUS：`prot=0x3(RW,X=0) max=0x7(含X)`、`x17==PC=0x14d01a5e0`、`lr=0x11843e108`。真修 R270 坏跳转总入口 `pc_noexec270` 只查 `max_protection` 的漏网：改判当前 `protection` 或 `max` 任一无 X，等价重定向到 `LR-4` 解出的原 AOT 目标；护栏不变、零跳过零伪造、合法 JIT W^X 零误伤、不改不替换 UnityFramework、与 PC 联机一致 |
 | R284 | R283 真机(BUILD=bbde872)抓到诊断插桩自身引入的非法 IL：`WrapToIl2Cpp` 入口 `InvalidProgramException: IL_000a: pop`——`Console.WriteLine(string)` 返回 void，`ldstr+call` 已净栈 0，多插的 `pop` 弹空栈（R127 同族错误），导致 `CoLoadNebula` 协程根本没启动、黑屏且 `NebulaLog.txt` 仅 37 字节文件头。删掉 3 处多余 `pop` 并加写回前 IL 栈深校验器；同时修正 `[R283-IMG]` 符号化取「最近基址」，`mach_msg2_trap` 从误报 `StoreKit+0x235dcce4` 校正为 `libsystem_kernel.dylib+0xce4`。0 行为改变、不改不替换 UnityFramework、零跳过零伪造、与 PC 联机一致 |
 | R283 | R282 真机已证 `pause:false` 真调、`_displayLink paused=0`、vsync 120Hz 到主线程，但 t0 仍 107/125 次停在 `mach_msg2_trap`，`NebulaLog.txt` 只有 37 字节文件头。撤掉 R280/R281/R282 无效的反复 `pause:`/`applicationDidBecomeActive:`/KVC 恢复，只留只读心跳；在 `BepInEx.Unity.IL2CPP.dll` 插 `[R283-M]` `WrapToIl2Cpp`/`Il2CppManagedEnumerator::MoveNext` 栈中立诊断打点，宿主启动时快照 dyld 镜像表把 fp 链 LR 换算成 `<镜像>+0x<偏移>`，一次定死 Unity 是否驱动加载协程与卡点归属；0 行为改变、不改不替换 UnityFramework、零跳过零伪造、与 PC 联机一致 |
 | R282 | R281 实证 `dlopen UnityFramework` 成功但 `dlsym(UnityPause)=NULL`（C 符号被隐藏，case=2 未真调），本地 UnityFramework.bin 实证存在官方 ObjC 方法 `-[UnityFramework pause:(bool)]`；R282 只向运行时已有 `+[UnityFramework getInstance]` 单例发 `pause:false`（内部 `UnityPause(0)`），并 KVC 检视/重挂 `appController._displayLink`；不改不替换 UnityFramework、不用自写 26 以上 BRK、零跳过零伪造、与 PC 联机一致，11 inch iPad 尺寸假设已排除 |

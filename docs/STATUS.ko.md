@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [English](STATUS.en.md)
 
-> 최종 업데이트: 2027-01-01 / R285
+> 최종 업데이트: 2027-01-01 / R286
 
 ## 테스트 환경
 
@@ -28,7 +28,7 @@
 | R267 | 실기기 재검증(저전력 모드 꺼짐): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 잘못된 분기 283/4096회 리디렉트, `ArgumentException` 해소; `UnityAction`2.op_Addition`의 null `this` NRE와 PC의 UDF 데이터 페이지 낙착 노출 |
 | R268 | R267 실기기 재검증에서 Cecil IL 회귀 노출: `brtrue -> orig`가 R266 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException` 재발 및 4096/4096 잘못된 분기 연쇄 발생; 삽입 순서와 최종 IL 스택 검증 수정 |
 | R269 | R268 실기기 `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` 완전 소멸, `mono_runtime_invoke` 관리 예외 없음, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded`가 NOS 코루틴 구동; 동일 AOT `bl`이 +0x790 간격으로 1MB 익명 데이터 영역을 565/4096회 훑은 뒤 PC가 포인터 데이터 페이지에 낙착해 UNKNOWN, `(LR,target)` 반복 확인 추가 후 재검증 대기 |
-| R285 | 잘못된 분기 총入口 `pc_noexec270`이 현재 `protection`을 검사하도록 수정(R284 `prot=0x3 max=0x7` SIGBUS 누락 해결), 원본 AOT 타깃으로 등가 리다이렉트·건너뜀·위조 0 |
+| R286 | R285 크래시 해결 및 `IME ctor` 최초 출력, `MoveNext`는 0회; 하트비트가 `_displayLink.timestamp` 읽기 전용 관측 후 3회 연속 정지 시에만 공식 `createDisplayLink` 호출(UnityFramework 수정·교체 없음) |\n| R285 | 잘못된 분기 총入口 `pc_noexec270`이 현재 `protection`을 검사하도록 수정(R284 `prot=0x3 max=0x7` SIGBUS 누락 해결), 원본 AOT 타깃으로 등가 리다이렉트·건너뜀·위조 0 |
 | R284 | R283 진단 삽입의 불법 IL(void `Console.WriteLine` 뒤 여분 `pop`→`WrapToIl2Cpp` `InvalidProgramException`) 수정, IL 스택 검증기 추가, 이미지 심볼화를 최근 베이스로 변경(동작 변경 0) |
 | R283 | 무효가 확인된 반복 Unity 복구 알림 제거 후 읽기 전용 하트비트만 유지; `[R283-M]` 코루틴 구동 프로브와 dyld 이미지 스냅샷으로 t0 fp 체인 심볼화하여 블랙스크린 원인 특정(동작 변경 0) |
 | R282 | 공식 `-[UnityFramework pause:false]`로 UnityPause 실호출, appController._displayLink KVC 복구; UnityFramework 교체·자작 BRK 없음, 실기기 NOS 로딩 애니메이션 검증 대기 |
