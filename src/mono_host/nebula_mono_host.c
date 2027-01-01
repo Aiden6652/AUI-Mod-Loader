@@ -5093,21 +5093,20 @@ int nebula_method_readable(const void *method)
                                     VM_REGION_BASIC_INFO_64,
                                     (vm_region_info_t)&bi, &cnt, &obj);
     if (kr != KERN_SUCCESS) return 0;
-    if (a != page) return 0;                       /* 野指针落在 unmapped 区 */
+    /* [R294c] vm_region_64 返回">= 查询地址的第一个 region 起点"：
+       查询页落在某 region 中间时返回 a > page，R125 原判据 `a != page`
+       会把合法 MethodInfo 误判为 unmapped 野指针（R290 baked 非 0 却
+       il2cpp_runtime_invoke 恒返回 0、按名重解析仍 0 的直接嫌疑）。
+       正确判据：page 必须落在 [a, a+sz) 内且该 region 可读。 */
+    if (a > page || page >= a + sz) return 0;      /* 野指针落在 unmapped 区 */
     if (!(bi.protection & VM_PROT_READ)) return 0; /* execute-only 页不可读 */
-    /* method->methodPointer 在 +8；同页内即已覆盖跨页边界的极端情况 */
-    if (q - page > (vm_address_t)ps - 8) {
-        vm_address_t a2 = page + ps;
-        vm_address_t q2 = a2;
-        vm_size_t sz2 = 0;
-        vm_region_basic_info_data_64_t bi2;
-        mach_msg_type_number_t cnt2 = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t obj2 = MACH_PORT_NULL;
-        kr = vm_region_64(mach_task_self(), &q2, &sz2, VM_REGION_BASIC_INFO_64,
-                          (vm_region_info_t)&bi2, &cnt2, &obj2);
-        if (kr != KERN_SUCCESS || q2 != a2 || !(bi2.protection & VM_PROT_READ)) return 0;
-    }
-    return 1;
+    /* 实测读 method[0..16)（MethodInfo 头 + methodPointer@+8），
+       比纯页属性更可靠：跨页尾部若下一页不可读，vm_read_overwrite 只读到 8 字节。 */
+    uint64_t probe[2] = {0, 0};
+    vm_size_t out = 0;
+    if (vm_read_overwrite(mach_task_self(), q, 16, (vm_address_t)probe, &out) != KERN_SUCCESS)
+        return 0;
+    return out == 16;
 }
 
 /* [R291] 宿主侧可靠指针/方法诊断：走 hlog 直接落 nebula_host.txt。
@@ -5136,7 +5135,8 @@ void nebula_diag_m(const char *tag, const void *method, const void *obj)
         mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
         mach_port_t mo = MACH_PORT_NULL;
         if (vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
-                         (vm_region_info_t)&bi, &cnt, &mo) == KERN_SUCCESS && a == page) {
+                         (vm_region_info_t)&bi, &cnt, &mo) == KERN_SUCCESS &&
+            a <= page && page < a + sz) {
             prot = bi.protection; maxp = bi.max_protection; share = bi.shared;
         }
     }
