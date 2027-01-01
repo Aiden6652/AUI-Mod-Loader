@@ -10,8 +10,8 @@
 
 | 标记 | 含义 | 处理 |
 |---|---|---|
-| `[host][R283]` | 宿主版本 banner | 确认测的是当前包 |
-| `[R283] 心跳` | 只读 100ms 主队列心跳 + 120Hz vsync 探针，不再投递任何 Unity 恢复通知 |
+| `[host][R284]` | 宿主版本 banner | 确认测的是当前包 |
+| `[R284] 心跳` | 只读 100ms 主队列心跳 + 120Hz vsync 探针，不再投递任何 Unity 恢复通知 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
 | `Chainloader startup complete` | BepInEx 链加载器完成 | 正常 |
@@ -55,5 +55,5 @@
 - `kernel32` no-op stub 全套符号
 - `BEPINEX_CORE_DIR`、`dotnet` 与 Cecil 补丁工具齐备
 - 产物目录仅有一个 `.dylib`
-| `[R283-M]` | `WrapToIl2Cpp ENTER` / `IME ctor ENTER` / `MoveNext ENTER` / `MoveNext RET=1/0`：有 ENTER 无 MoveNext = Unity 未驱动协程；有 RET=0/1 = 协程在跑，查 `PreloadManager` |
+| `[R284-M]`（沿用 `[R283-M]` 标签） | `WrapToIl2Cpp ENTER` / `IME ctor ENTER` / `MoveNext ENTER` / `MoveNext RET=1/0`：有 ENTER 无 MoveNext = Unity 未驱动协程；有 RET=0/1 = 协程在跑，查 `PreloadManager` |
 | `[R283-IMG]` | 启动期 dyld 镜像基址表，配合 `[R277] fp#... [R283] <镜像>+0x<偏移>` 定位 t0 停帧代码归属 |

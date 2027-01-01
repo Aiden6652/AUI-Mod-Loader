@@ -28,17 +28,19 @@ class Program
             i.OpCode == OpCodes.Ldstr && i.Operand is string s && s.StartsWith(TAG + " "));
     }
 
-    // 入口栈空 -> 出口栈空：ldstr / call Console.WriteLine(string) / pop
+    // [R284] 修 R283 非法 IL：Console.WriteLine(string) 返回 void，
+    // ldstr(+1) + call void(-1) 净栈深已是 0，绝不能多插 pop（R127 同族错误）。
+    // 入口栈空 -> 出口栈空。
     static void InjectEntry(ILProcessor il, string label)
     {
         var first = il.Body.Instructions[0];
         il.InsertBefore(first, il.Create(OpCodes.Ldstr, TAG + " " + label));
         il.InsertBefore(first, il.Create(OpCodes.Call, writeLine));
-        il.InsertBefore(first, il.Create(OpCodes.Pop));
-        Console.WriteLine("[R283] + 入口 " + label + "（栈中立 0->0）");
+        Console.WriteLine("[R284] + 入口 " + label + "（栈中立 0->0，无 pop）");
     }
 
-    // MoveNext 的 ret 前：栈顶是 bool。dup + brtrue + 纯标签 + pop 两分支，出口栈仍是原 bool。
+    // MoveNext 的 ret 前：栈顶是 bool。dup(+1) + brtrue(-1) 留下原 bool，
+    // 两分支各 ldstr(+1) + call void(-1) 后栈仍为原 bool，出口栈不变。
     static void InjectRetBool(ILProcessor il)
     {
         var ret = il.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
@@ -47,16 +49,136 @@ class Program
         var brTrue = il.Create(OpCodes.Brtrue, nopEnd);
         var ld0 = il.Create(OpCodes.Ldstr, TAG + " MoveNext RET=0");
         var wl0 = il.Create(OpCodes.Call, writeLine);
-        var pop0 = il.Create(OpCodes.Pop);
         var brEnd = il.Create(OpCodes.Br, nopEnd);
         var ld1 = il.Create(OpCodes.Ldstr, TAG + " MoveNext RET=1");
         var wl1 = il.Create(OpCodes.Call, writeLine);
-        var pop1 = il.Create(OpCodes.Pop);
         brTrue.Operand = ld1;
-        foreach (var x in new[] { dup, brTrue, ld0, wl0, pop0, brEnd, ld1, wl1, pop1, nopEnd })
+        foreach (var x in new[] { dup, brTrue, ld0, wl0, brEnd, ld1, wl1, nopEnd })
             il.InsertBefore(ret, x);
-        Console.WriteLine("[R283] + MoveNext RET=1/0（栈中立 bool->bool）");
+        Console.WriteLine("[R284] + MoveNext RET=1/0（栈中立 bool->bool，无 pop）");
     }
+
+    static void VerifyStack(MethodBody body)
+    {
+        var ins = body.Instructions;
+        int[] depth = new int[ins.Count];
+        for (int i = 0; i < ins.Count; i++) depth[i] = -9999;
+        depth[0] = 0;
+        var queue = new System.Collections.Generic.Queue<int>();
+        queue.Enqueue(0);
+        while (queue.Count > 0)
+        {
+            int i = queue.Dequeue();
+            var c = ins[i];
+            int d = depth[i]; if (d == -9999) throw new Exception("不可达指令 @" + c);
+            int pop = 0, push = 0;
+            switch (c.OpCode.Code)
+            {
+                case Code.Nop: case Code.Break: case Code.Br: case Code.Br_S: break;
+                case Code.Ldarg_0: case Code.Ldarg_1: case Code.Ldarg_2: case Code.Ldarg_3:
+                case Code.Ldc_I4_M1: case Code.Ldc_I4_0: case Code.Ldc_I4_1: case Code.Ldc_I4_2:
+                case Code.Ldc_I4_3: case Code.Ldc_I4_4: case Code.Ldc_I4_5: case Code.Ldc_I4_6:
+                case Code.Ldc_I4_7: case Code.Ldc_I4_8: case Code.Ldnull: push = 1; break;
+                case Code.Ldc_I4: case Code.Ldc_I4_S: case Code.Ldc_I8: case Code.Ldc_R4:
+                case Code.Ldc_R8: case Code.Ldstr: case Code.Ldarg: case Code.Ldarg_S:
+                case Code.Ldloc: case Code.Ldloc_S: case Code.Ldloc_0: case Code.Ldloc_1:
+                case Code.Ldloc_2: case Code.Ldloc_3: case Code.Ldsfld:
+                case Code.Ldloca: case Code.Ldloca_S: case Code.Ldtoken: push = 1; break;
+                case Code.Dup: pop = 0; push = 1; break;
+                case Code.Conv_I: case Code.Conv_U: case Code.Conv_U8: case Code.Conv_I4:
+                case Code.Conv_I8: case Code.Conv_U1: case Code.Conv_U2: case Code.Conv_I1:
+                case Code.Conv_I2: case Code.Conv_R_Un:
+                case Code.Ldobj: case Code.Unbox: case Code.Unbox_Any: case Code.Box:
+                case Code.Ldfld: case Code.Ldflda: case Code.Ldind_I4: case Code.Ldind_R4:
+                case Code.Ldind_Ref: case Code.Ldind_I: case Code.Conv_R4: case Code.Conv_R8:
+                case Code.Ldlen: case Code.Neg: case Code.Not: case Code.Newarr:
+                case Code.Ldind_I1: case Code.Ldind_U1: case Code.Ldind_I2: case Code.Ldind_U2:
+                case Code.Ldind_I8: case Code.Ldind_U4: case Code.Ldind_R8:
+                    pop = 1; push = 1; break;
+                case Code.Stind_Ref: case Code.Stind_I4: case Code.Stind_R4: case Code.Stind_I:
+                case Code.Stind_I1: case Code.Stind_I2: case Code.Stind_I8: case Code.Stind_R8:
+                case Code.Stfld: case Code.Cpobj: case Code.Stobj:
+                    pop = 2; push = 0; break;
+                case Code.Stelem_Ref: case Code.Stelem_I4: case Code.Stelem_Any:
+                    pop = 3; push = 0; break;
+                case Code.Initobj: pop = 1; break;
+                case Code.Shl: case Code.Add: case Code.Sub: case Code.Mul: case Code.Div:
+                case Code.And: case Code.Or: case Code.Xor:
+                case Code.Ldelem_Ref: case Code.Ldelem_I4: case Code.Ldelem_Any:
+                    pop = 2; push = 1; break;
+                case Code.Newobj:
+                {
+                    var mr = (MethodReference)c.Operand;
+                    pop = mr.Parameters.Count; push = 1; break;
+                }
+                case Code.Throw: case Code.Rethrow: continue;
+                case Code.Brtrue: case Code.Brtrue_S: case Code.Brfalse: case Code.Brfalse_S: pop = 1; break;
+                case Code.Bge_Un: case Code.Bge_Un_S: case Code.Blt_Un: case Code.Blt_Un_S:
+                case Code.Beq: case Code.Beq_S: case Code.Bne_Un: case Code.Bne_Un_S:
+                case Code.Bge: case Code.Bge_S: case Code.Blt: case Code.Blt_S:
+                case Code.Bgt: case Code.Bgt_S: case Code.Ble: case Code.Ble_S:
+                case Code.Bgt_Un: case Code.Bgt_Un_S: case Code.Ble_Un: case Code.Ble_Un_S:
+                    pop = 2; break;
+                case Code.Pop: case Code.Stloc: case Code.Stloc_S: case Code.Stloc_0:
+                case Code.Stloc_1: case Code.Stloc_2: case Code.Stloc_3: case Code.Stsfld: pop = 1; break;
+                case Code.Call: case Code.Callvirt:
+                {
+                    var mr = (MethodReference)c.Operand;
+                    pop = mr.Parameters.Count + (mr.HasThis ? 1 : 0);
+                    push = mr.ReturnType.FullName == "System.Void" ? 0 : 1;
+                    break;
+                }
+                case Code.Calli:
+                {
+                    var cs = (CallSite)c.Operand;
+                    pop = cs.Parameters.Count + (cs.HasThis ? 1 : 0) + 1;
+                    push = cs.ReturnType.FullName == "System.Void" ? 0 : 1;
+                    break;
+                }
+                case Code.Ret:
+                {
+                    if (body.Method.ReturnType.FullName != "System.Void" && d != 1)
+                        throw new Exception("ret 栈深 != 1 @ " + c);
+                    // [R248] 防回归：ldnull 是对象引用，不能作为值类型(如 IntPtr)返回值，
+                    // 否则 mono JIT 校验器抛 InvalidProgramException(at ret)。
+                    if (c.Previous != null && c.Previous.OpCode == OpCodes.Ldnull &&
+                        body.Method.ReturnType.IsValueType)
+                        throw new Exception("ret 前 ldnull 不能返回值类型 " +
+                                            body.Method.ReturnType.FullName + " @ " + c);
+                    continue;
+                }
+                default: throw new Exception("栈校验未覆盖 opcode: " + c.OpCode + " @ " + c);
+            }
+            int next = d - pop + push;
+            if (Environment.GetEnvironmentVariable("R284_TRACE") == "1")
+                Console.WriteLine($"  T i={i} d={d} pop={pop} push={push} next={next} :: {c}");
+            if (next < 0) throw new Exception("栈下溢 @ " + c);
+            if (c.OpCode == OpCodes.Br || c.OpCode == OpCodes.Br_S)
+            {
+                int t = ins.IndexOf((Instruction)c.Operand);
+                if (depth[t] != -9999 && depth[t] != next) throw new Exception("分支栈冲突 @" + c);
+                if (depth[t] == -9999) { depth[t] = next; queue.Enqueue(t); }
+            }
+            else if (c.OpCode.FlowControl == FlowControl.Cond_Branch)
+            {
+                int t = ins.IndexOf((Instruction)c.Operand);
+                if (depth[t] != -9999 && depth[t] != next) throw new Exception("条件分支栈冲突 @" + c + " target=" + ins[t] + " depth[t]=" + depth[t] + " next=" + next + " d=" + d);
+                if (depth[t] == -9999) { depth[t] = next; queue.Enqueue(t); }
+                int nx = i + 1;
+                if (nx < ins.Count)
+                {
+                    if (depth[nx] != -9999 && depth[nx] != next) throw new Exception("落空分支栈冲突 @" + c);
+                    if (depth[nx] == -9999) { depth[nx] = next; queue.Enqueue(nx); }
+                }
+            }
+            else if (i + 1 < ins.Count)
+            {
+                if (depth[i + 1] != -9999 && depth[i + 1] != next) throw new Exception("顺序栈冲突 @" + c);
+                if (depth[i + 1] == -9999) { depth[i + 1] = next; queue.Enqueue(i + 1); }
+            }
+        }
+    }
+
 
     static int Main(string[] args)
     {
@@ -98,12 +220,19 @@ class Program
         }
         else Console.WriteLine("[R283] IME::MoveNext 已插过（幂等）");
 
+        // [R284] 写回前强制 IL 栈校验：R283 曾因 Console.WriteLine(void) 后多插
+        // pop 导致真机 InvalidProgramException: IL_000a: pop，协程根本没启动。
+        VerifyStack(wrap.Body);
+        VerifyStack(ctor.Body);
+        VerifyStack(mn.Body);
+        Console.WriteLine("[R284] √ IL 栈校验通过（3 方法，0 下溢、ret 栈深正确）");
+
         string tmp = path + ".r283tmp";
         mod.Write(tmp);
         mod.Dispose();
         File.Copy(tmp, path, true);
         File.Delete(tmp);
-        Console.WriteLine("[R283] √ 协程驱动诊断插桩完成（0 行为改变、幂等、原子写回）");
+        Console.WriteLine("[R284] √ 协程驱动诊断插桩完成（0 行为改变、幂等、原子写回）");
         return 0;
     }
 }

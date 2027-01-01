@@ -77,7 +77,7 @@ static int                 g_r280_last_dl   = 0;
 - (void)tick:(CADisplayLink *)dl { (void)dl; g_r279_dl_ticks++; }
 @end
 
-/* [R283] 只读 vsync 探针（原 R279，R283 去掉 force 重建）：仅登记到达次数，
+/* [R284] 只读 vsync 探针（原 R279，R283 起去掉 force 重建）：仅登记到达次数，
    不调 ObjC 生命周期通知、不调 UnityPause、不改 _displayLink、不唤醒主 runloop。 */
 static void r279_install_probe(void)
 {
@@ -91,10 +91,10 @@ static void r279_install_probe(void)
         [g_r279_dl setPaused:NO];
         g_r279_probe_installed = 1;
         [UIApplication sharedApplication].idleTimerDisabled = YES;
-        printf("[R283] 只读 CADisplayLink 探针已挂主 runloop(Common+Default)，idleTimerDisabled=YES\n");
+        printf("[R284] 只读 CADisplayLink 探针已挂主 runloop(Common+Default)，idleTimerDisabled=YES\n");
         fflush(stdout);
     } @catch (NSException *e) {
-        printf("[R283] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
+        printf("[R284] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
         fflush(stdout);
     }
 }
@@ -109,8 +109,8 @@ static void r279_report_keepalive(int ticks)
     int dl = g_r279_dl_ticks;
     int delta = dl - g_r280_last_dl;
     g_r280_last_dl = dl;
-    /* [R283] 纯只读观测：不再投递任何生命周期通知或 Unity 恢复动作。 */
-    printf("[R283] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s boot_done=%d\n",
+    /* [R284] 纯只读观测：不再投递任何生命周期通知或 Unity 恢复动作。 */
+    printf("[R284] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s boot_done=%d\n",
            ticks, dl, delta, mbuf, g_boot_done);
     fflush(stdout);
 }

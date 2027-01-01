@@ -10,8 +10,8 @@
 
 | Marker | Meaning | Action |
 |---|---|---|
-| `[host][R283]` | Host version banner | Confirm you are testing the current build |
-| `[R283] heartbeat` | Read-only 100ms main-queue heartbeat + 120Hz vsync probe; no Unity resume notifications posted |
+| `[host][R284]` | Host version banner | Confirm you are testing the current build |
+| `[R284] heartbeat` | Read-only 100ms main-queue heartbeat + 120Hz vsync probe; no Unity resume notifications posted |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx patch progress reached the end | Normal |
 | `Chainloader startup complete` | BepInEx chainloader finished | Normal |
@@ -55,5 +55,5 @@
 - Full `kernel32` no-op stub symbol set
 - `BEPINEX_CORE_DIR`, `dotnet`, and Cecil patch tooling present
 - Exactly one `.dylib` in the output directory
-| `[R283-M]` | `WrapToIl2Cpp ENTER` / `IME ctor ENTER` / `MoveNext ENTER` / `MoveNext RET=1/0`: ENTER without MoveNext = Unity is not driving the coroutine; RET=0/1 = coroutine runs, inspect `PreloadManager` |
+| `[R284-M]` (tag stays `[R283-M]`) | `WrapToIl2Cpp ENTER` / `IME ctor ENTER` / `MoveNext ENTER` / `MoveNext RET=1/0`: ENTER without MoveNext = Unity is not driving the coroutine; RET=0/1 = coroutine runs, inspect `PreloadManager` |
 | `[R283-IMG]` | Startup dyld image base table, paired with `[R277] fp#... [R283] <image>+0x<offset>` to attribute the t0 stall |

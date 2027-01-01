@@ -10,8 +10,8 @@
 
 | 마커 | 의미 | 조치 |
 |---|---|---|
-| `[host][R283]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
-| `[R283] 하트비트` | 읽기 전용 100ms 메인 큐 하트비트 + 120Hz vsync 프로브; Unity 복구 알림 미발행 |
+| `[host][R284]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
+| `[R284] 하트비트` | 읽기 전용 100ms 메인 큐 하트비트 + 120Hz vsync 프로브; Unity 복구 알림 미발행 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 패치 진행 완료 | 정상 |
 | `Chainloader startup complete` | BepInEx 체인로더 완료 | 정상 |
@@ -55,5 +55,5 @@
 - `kernel32` no-op stub 전체 심볼
 - `BEPINEX_CORE_DIR`, `dotnet`, Cecil 패치 도구 구비
 - 출력 디렉터리에 `.dylib`이 정확히 1개
-| `[R283-M]` | `WrapToIl2Cpp ENTER` / `IME ctor ENTER` / `MoveNext ENTER` / `MoveNext RET=1/0`: ENTER만 있고 MoveNext 없음 = Unity가 코루틴을 구동하지 않음; RET=0/1 = 코루틴 실행 중, `PreloadManager` 확인 |
+| `[R284-M]` (태그는 `[R283-M]` 유지) | `WrapToIl2Cpp ENTER` / `IME ctor ENTER` / `MoveNext ENTER` / `MoveNext RET=1/0`: ENTER만 있고 MoveNext 없음 = Unity가 코루틴을 구동하지 않음; RET=0/1 = 코루틴 실행 중, `PreloadManager` 확인 |
 | `[R283-IMG]` | 부팅기 dyld 이미지 베이스 표, `[R277] fp#... [R283] <이미지>+0x<오프셋>`와 함께 t0 정지 코드 귀속 판정 |

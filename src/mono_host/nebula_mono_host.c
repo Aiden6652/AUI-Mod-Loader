@@ -733,14 +733,22 @@ static void neb_r283_snapshot_images(void)
     if (g_logfp) fflush(g_logfp);
 }
 
+/* [R284] 修 R283 符号化误配：R283 按 dyld 顺序取第一个「差值 < 1GB」的镜像，
+   把 libsystem_kernel.dylib+0xce4 (mach_msg2_trap, 0x1f28cdce4) 错配成
+   StoreKit+0x235dcce4 (base=0x1cf2f1000)。改为在全部镜像中选 base<=a 的最大者
+   （最近基址），并要求差值在 1GB 内，保证停帧地址归属正确。 */
 static void neb_r283_addr(uintptr_t a, char *out, size_t cap)
 {
+    int best = -1;
     for (int i = 0; i < g_r283_img_cnt; i++) {
-        if (a >= g_r283_imgs[i].base && a - g_r283_imgs[i].base < 0x40000000ull) {
-            snprintf(out, cap, "%s+0x%lx", g_r283_imgs[i].name,
-                     (unsigned long)(a - g_r283_imgs[i].base));
-            return;
+        if (g_r283_imgs[i].base <= a && a - g_r283_imgs[i].base < 0x40000000ull) {
+            if (best < 0 || g_r283_imgs[i].base > g_r283_imgs[best].base) best = i;
         }
+    }
+    if (best >= 0) {
+        snprintf(out, cap, "%s+0x%lx", g_r283_imgs[best].name,
+                 (unsigned long)(a - g_r283_imgs[best].base));
+        return;
     }
     snprintf(out, cap, "JIT/UNKNOWN");
 }
@@ -6228,17 +6236,16 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
-        hlog("[host][R283] ===== 撤掉无效 Unity 恢复动作；协程驱动打点 + fp 链镜像符号化 =====\n"
-             " R282 真机铁证：-[UnityFramework pause:false] 已真调、appController._displayLink\n"
-             " paused=0、vsync 120Hz 到主线程，但 [R278] t0 仍 107/125 次停在\n"
-             " mach_msg2_trap；NebulaLog.txt 只有 37 字节文件头，NOS 日志一行未写。\n"
-             " 根因待判定：LoadPatch.Prefix 已执行到 WrapToIl2Cpp，但 CoLoadNebula 第一帧\n"
-             " p=1->logo alpha=0（全黑），要到 IL_0614 才调 PreloadManager.CoLoad() 写日志。\n"
-             " R283 纯诊断：①撤掉 R280/R281/R282 反复 pause/applicationDidBecomeActive/KVC，\n"
-             " 只留只读心跳；②BepInEx.Unity.IL2CPP.dll 插 [R283-M] WrapToIl2Cpp /\n"
-             " Il2CppManagedEnumerator::MoveNext ENTER/RET 打点（0 行为改变）；\n"
-             " ③宿主启动时一次性快照 dyld 镜像表，fp 链 LR 输出 <镜像>+0x<偏移>（零锁）。\n"
-             " 零跳过、零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
+        hlog("[host][R284] ===== 修 R283 诊断插桩非法 IL(pop 弹空栈) + 镜像符号化最近基址 =====\n"
+             " R283 真机铁证(BUILD=bbde872)：LoadPatch.Prefix -> WrapToIl2Cpp 一进入即抛\n"
+             " InvalidProgramException: IL_000a: pop；Console.WriteLine(string) 返回 void，\n"
+             " R283 插桩在 ldstr+call 后多插一条 pop 弹空栈（R127 同族错误），导致\n"
+             " CoLoadNebula 协程根本没启动、屏黑、NebulaLog.txt 只有 37 字节文件头。\n"
+             " R284 修法：①诊断插桩删掉 3 处多余 pop，并引入 IL 栈深校验器写回前强制校验；\n"
+             " ②[R283-IMG]/fp 链符号化改选 base<=a 的最大镜像，修正 mach_msg2_trap\n"
+             " 误配成 StoreKit+0x235dcce4（真值 libsystem_kernel.dylib+0xce4）。\n"
+             " 保留 R283 纯只读心跳与 [R283-M] 打点，一次定死 Unity 是否驱动加载协程。\n"
+             " 0 行为改变、零跳过、零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
         hlog("[host][R278] ===== 零行为改变：新增 t0 主线程 1s PC 高频脉冲，区分「Unity 在跑帧但 NOS 黑」与「Unity 停帧」 =====\n"
              " R277 真机已证 NOS CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator\n"
              " + NebulaLogo 贴图 mirror-once 警告），且 Logo/文字在世界坐标正中，(0,0.2,-5) 与\n"

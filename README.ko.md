@@ -1,6 +1,6 @@
 # Ice star
 
-> **현재 버전: R283 (2027-01-01, 개발 중, 배포 후보 없음)**
+> **현재 버전: R284 (2027-01-01, 개발 중, 배포 후보 없음)**
 > iOS에서 단일 dylib를 주입해 AOT IL2CPP 게임에 BepInEx 6 관리형 체인과 HarmonyX 모드를 로드합니다.
 > IPA 수정 없음, 모드 DLL 수정 없음, PC 네이티브 멀티플레이 변경 없음.
 
@@ -30,6 +30,7 @@ Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호�
 | R268 | R267 IL 회귀 수정: null `this` 가드의 `brtrue`가 R266 `NativeClassPtr` 폴백 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException`이 재발; 프리픽스를 먼저 삽입하고 가드의 `brtrue`를 프리픽스 진입점으로 연결, 최종 IL 레이아웃에서 스택 검증 재실행 |
 | R269 | R268 실기기에서 관리자 계층 완전 통과(`Error loading [NebulaLoader]` 소멸); `(LR,target)` 잘못된 분기 쌍 반복 확인 추가로 4회 이후 PC 명령 바이트 의존 제거, 565회 후 포인터 데이터 페이지 낙착 누수 수정 |
 | R270 | fault 핸들러 최상단으로 잘못된 분기 총괄 처리 통합: `x16/x17 == PC`, PC 이상 신호 5종(전부 0 / `max`에 X 없음 / 미매핑 / UDF / 확정 쌍), LR·대상 이미지 제한 제거, 대상이 일시적 W^X 창일 때 spin 재확인; `(LR,target)` 2회 이상 확정, 64슬롯, 확정 쌍은 4096 상한 면제 |
+| R284 | R283 실기기(BUILD=bbde872)에서 진단 삽입 자체의 불법 IL 포착: `WrapToIl2Cpp` 진입 시 `InvalidProgramException: IL_000a: pop` — `Console.WriteLine(string)`은 void 반환이라 `ldstr+call`만으로 스택 순변화 0이며 추가 `pop`이 빈 스택을 팝(R127 동일 계열). 그 결과 `CoLoadNebula` 코루틴이 아예 시작되지 않아 블랙스크린 및 `NebulaLog.txt` 37바이트 헤더만 기록. 여분 `pop` 3개 제거 + 쓰기 전 IL 스택 깊이 검증기 추가, `[R283-IMG]` 심볼화도 최근 베이스 선택으로 수정해 `mach_msg2_trap` 오표기 `StoreKit+0x235dcce4`를 `libsystem_kernel.dylib+0xce4`로 정정. 동작 변경 0, UnityFramework 수정·교체 없음, 건너뜀·위조 0, PC와 완전 동일 |
 | R283 | R282 실기기에서 `pause:false` 실호출, `_displayLink paused=0`, vsync 120Hz 도착이 확인됐으나 t0은 여전히 107/125회 `mach_msg2_trap`에 정지하고 `NebulaLog.txt`는 37바이트 헤더만 있음. R283은 무효했던 R280/R281/R282의 반복 `pause:`/`applicationDidBecomeActive:`/KVC 복구를 철거하고 읽기 전용 하트비트만 유지; `BepInEx.Unity.IL2CPP.dll`에 스택 중립 `[R283-M]` `WrapToIl2Cpp`/`Il2CppManagedEnumerator::MoveNext` 진단 삽입, 부팅 시 dyld 이미지 표 1회 스냅샷으로 fp 체인 LR을 `<이미지>+0x<오프셋>`으로 출력해 Unity가 로딩 코루틴을 구동하는지와 정지 위치를 확정. 동작 변경 0, UnityFramework 수정·교체 없음, 건너뜀·위조 0, PC와 완전 동일 |
 | R282 | R281에서 `dlopen UnityFramework`는 성공하나 `dlsym(UnityPause)=NULL`(C 심볼 숨김, case=2 미호출) 확인; 로컬 UnityFramework.bin에서 공식 ObjC 메서드 `-[UnityFramework pause:(bool)]` 실증; R282는 런타임 `+[UnityFramework getInstance]` 싱글턴에 `pause:false` 발송(내부 `UnityPause(0)`) 및 `appController._displayLink` KVC 검사·재부착; UnityFramework 수정·교체 없음, 자작 26 이상 BRK 미사용, 건너뜀·위조 0, PC와 완전 동일, 11인치 iPad 화면 크기 가설 배제 |
 | R281 | R280 실기기에서 vsync가 120Hz로 메인 스레드에 정상 도착(`dl_delta=600/5s`, `kCFRunLoopDefaultMode`, case=1 0회)하나 `UnityPause(0)` 호출 0회 → `dlsym(RTLD_DEFAULT)`로 UnityFramework 심볼을 못 찾아 case=2가 실제 복구되지 않음; Innersloth 애니메이션은 `LoadPatch.Prefix return false`가 `SplashManager`를 넘겨받기 전 원본으로 재생되고, 이후 `CoLoadNebula`가 첫 프레임에 `NebulaLogo`를 만들고 `Time.deltaTime`으로 페이드인하므로 메인 루프 정지=블랙스크린(화면 크기 아님). R281은 이미 로드된 `UnityFramework`를 `dlopen`한 뒤 `dlsym`으로 `UnityPause`/`UnitySetFrameRate`를 얻고, KVC로 `UnityAppController._displayLink`를 직접 검사·복구 + `applicationDidBecomeActive:` 직호출; 건너뜀·위조 0, PC와 완전 동일 |
