@@ -5137,7 +5137,7 @@ void nebula_diag_m(const char *tag, const void *method, const void *obj)
         mach_port_t mo = MACH_PORT_NULL;
         if (vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
                          (vm_region_info_t)&bi, &cnt, &mo) == KERN_SUCCESS && a == page) {
-            prot = bi.protection; maxp = bi.max_protection; share = bi.sharing;
+            prot = bi.protection; maxp = bi.max_protection; share = bi.shared;
         }
     }
     hlog("[R294] %s method=%p readable=%d methodPointer=%p pageProt=%d pageMax=%d share=%d obj=%p\n",
