@@ -1155,20 +1155,11 @@ else
   echo "   [R294] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
 
-# [R299] 修 R197 SKIP UnityEngine.Object cctor 致 NativeMethodInfoPtr_* 恒 0。
-#   复用 R230 已真机验证的 GetNativeClassPointer(Type) 直取链（遍历 ourImagesMap +
-#   il2cpp_class_from_name，不依赖 cctor、不触发 R195 活锁），在 UnityEngine.Object
-#   每个 NativeMethodInfoPtr_* 读取点前惰性按名解析并回填 NativeClassPtr。
-if command -v dotnet >/dev/null 2>&1 && \
-   [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
-   [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
-  D299_PROJ="$ROOT/../../tools/patch_r299/patch_r299.csproj"
-  run_patch "R299" "$D299_PROJ" "   [R299] UnityEngine.Object cctor 被跳过：惰性按名补齐 NativeMethodInfoPtr_*（幂等）..." \
-    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
-    "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
-else
-  echo "   [R299] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
-fi
+# [R300] 已移除 R299 的 UnityEngine.Object 托管 IL 惰性回填：
+#   R299 方向正确（全量回填 NativeMethodInfoPtr_*），但注入的 IL 首次执行需 Mono JIT
+#   现编新代码页，真机撞上 iOS W^X RW/X=0 页 SIGBUS（[R299] 打点 0 次即未跑到回填）。
+#   R300 改由已编译 C 宿主在 R197 SKIP cctor 同一刻全量回填，零新 JIT 页、零 IL 改动，
+#   工具 tools/patch_r299 仅留作历史记录，不再接入构建链。
 
 # [R284] 纯诊断插桩（0 行为改变）：给 BepInEx.Unity.IL2CPP.dll 的
 #   CollectionExtensions::WrapToIl2Cpp(IEnumerator) / Il2CppManagedEnumerator::.ctor /

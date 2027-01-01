@@ -1192,6 +1192,12 @@ new = ("mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)\n"
        +T+T+T+'   继续SKIP会使其 NativeClassPtr=0 -> Il2CppReferenceArray<Type>断言崩。放开执行设指针。 */\n'
        +T+T+T+"if (_r197_bad) {\n"
        +T+T+T+'fprintf (stderr, "[Nebula][R197] SKIP bad-chain cctor %s.%s\\n", _r197ns, _r197cn); fflush (stderr);\n'
+       # [R300] 跳过前由已编译 C 宿主一次性回填 UnityEngine.Object 全部
+       # NativeMethodInfoPtr_*，避免 R299 托管 IL 首次 JIT 触发 iOS W^X SIGBUS。
+       +T+T+T+'if (!strcmp (_r197ns, "UnityEngine") && !strcmp (_r197cn, "Object")) {\n'
+       +T+T+T+T+"extern void nebula_r300_backfill_object (MonoClass *klass);\n"
+       +T+T+T+T+"nebula_r300_backfill_object (klass);\n"
+       +T+T+T+"}\n"
        +T+T+T+"vtable->initialized = TRUE;\n"
        +T+T+T+"return TRUE;\n"
        +T+T+T+"}\n"
