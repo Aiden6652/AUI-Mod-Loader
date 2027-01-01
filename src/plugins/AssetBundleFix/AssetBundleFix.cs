@@ -1,5 +1,7 @@
 // [R302] 内置 AssetBundle 平台标记加载期转换器（IceInEx AssetBundle Platform Fix）
 // [R303] 加转换结果磁盘/内存缓存，热启动跳过 LZMA 全量解压与重打包
+// [R304] 真机 R302 转换正确但仍报 Build target=5：__args[0] 写回未传到 IL2Cpp 原生加载链；
+//        改为 Prefix 短路 + 强类型委托直调 LoadFromMemory_Internal，新数组作为真实实参传入
 //
 // 背景（R301 真机）：
 //   R301 恢复 UnityEngine.Object cctor 后加载器链已通、NOS 加载动画已播，
@@ -28,10 +30,14 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace IceInEx
 {
-    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.1.0")]
+    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.2.0")]
     public class AssetBundleFixPlugin : BasePlugin
     {
         internal static ManualLogSource L;
+
+        // R304：绑定未走 Harmony __args 写回的原始内部加载函数，新数组作为委托实参直传
+        internal delegate object LoadInternalDelegate(Il2CppStructArray<byte> bytes, uint crc);
+        internal static LoadInternalDelegate DirectLoadInternal;
 
         public override void Load()
         {
@@ -56,12 +62,27 @@ namespace IceInEx
                         if (m.Name != name) continue;
                         ParameterInfo[] ps = m.GetParameters();
                         if (ps.Length < 1 || ps[0].ParameterType != arrType) continue;
+                        if (name == "LoadFromMemory_Internal" && ps.Length == 2 && ps[1].ParameterType == typeof(uint)
+                            && DirectLoadInternal == null)
+                        {
+                            try
+                            {
+                                DirectLoadInternal = (LoadInternalDelegate)Delegate.CreateDelegate(
+                                    typeof(LoadInternalDelegate), m);
+                                LogMsg("[R304] 直调委托已绑定 " + m);
+                            }
+                            catch (Exception e)
+                            {
+                                LogMsg("[R304] 直调委托绑定失败（回退 __args）: " + e.Message);
+                            }
+                        }
                         harmony.Patch(m, prefix: new HarmonyMethod(typeof(BundlePrefix), nameof(BundlePrefix.Prefix)));
                         count++;
                         LogMsg("[R302] patched " + m);
                     }
                 }
-                LogMsg("[R302/R303] ready, patched=" + count + ", cache=" + (Paths.CachePath ?? "(null)"));
+                LogMsg("[R302/R303/R304] ready, patched=" + count +
+                    ", direct=" + (DirectLoadInternal != null) + ", cache=" + (Paths.CachePath ?? "(null)"));
             }
             catch (Exception e)
             {
@@ -77,43 +98,74 @@ namespace IceInEx
 
     public static class BundlePrefix
     {
-        // 用 __args 按索引替换第一个参数，避免 Harmony ref 参数签名匹配差异。
-        public static void Prefix(object[] __args)
+        // R304：直调内部加载函数期间置位，避免内层 LoadFromMemory_Internal 的 Prefix 重复转换/递归
+        [ThreadStatic]
+        internal static bool Bypass;
+
+        // R304：短路 Prefix。真机 R302 证明仅改 __args[0] 无法把新数组传进
+        // Il2CppInterop 生成的 AssetBundle.LoadFromMemory* 原生调用（Unity 仍读到 platform=5）。
+        // 这里直接把新数组作为强类型委托实参调用原生加载链，再由 __result 返回给调用方。
+        public static bool Prefix(object[] __args, ref object __result)
         {
+            if (Bypass) return true;
             try
             {
-                if (__args == null || __args.Length < 1) return;
+                if (__args == null || __args.Length < 1) return true;
                 var src = __args[0] as Il2CppStructArray<byte>;
-                if (src == null || src.Length < 80) return;
+                if (src == null || src.Length < 80) return true;
 
                 // [R303] 先查缓存：只读首尾各 4KiB 算指纹，不复制 188MB 输入
                 string key = BundleCache.KeyOf(src);
                 byte[] result = BundleCache.TryLoad(key);
+                var sw = Stopwatch.StartNew();
                 if (result != null)
                 {
-                    var sw = Stopwatch.StartNew();
-                    __args[0] = new Il2CppStructArray<byte>(result);
                     AssetBundleFixPlugin.LogMsg("[R303] 缓存命中 " + key + "，" +
-                        result.Length + " bytes，包装 " + sw.ElapsedMilliseconds + "ms（跳过 LZMA 解压）");
-                    return;
+                        result.Length + " bytes，" + sw.ElapsedMilliseconds + "ms（跳过 LZMA 解压）");
+                }
+                else
+                {
+                    // 未命中：走 R302 原转换链，结果落盘供下次启动命中
+                    byte[] raw = src.AsSpan().ToArray();
+                    result = UnityFSConverter.Convert(raw);
+                    if (result != null)
+                    {
+                        BundleCache.Save(key, result);
+                        AssetBundleFixPlugin.LogMsg("[R303] 冷启动转换 " + sw.ElapsedMilliseconds +
+                            "ms（含写缓存），" + raw.Length + " -> " + result.Length + " bytes");
+                    }
                 }
 
-                // 未命中：走 R302 原转换链，结果落盘供下次启动命中
-                var swAll = Stopwatch.StartNew();
-                byte[] raw = src.AsSpan().ToArray();
-                byte[] converted = UnityFSConverter.Convert(raw);
-                if (converted != null)
+                if (result != null)
                 {
-                    BundleCache.Save(key, converted);
-                    __args[0] = new Il2CppStructArray<byte>(converted);
-                    AssetBundleFixPlugin.LogMsg("[R303] 冷启动转换 " + swAll.ElapsedMilliseconds +
-                        "ms（含写缓存），输入已替换 " + raw.Length + " -> " + converted.Length + " bytes");
+                    uint crc = __args.Length > 1 && __args[1] is uint u ? u : 0u;
+                    var replacement = new Il2CppStructArray<byte>(result);
+                    __args[0] = replacement;
+                    var direct = AssetBundleFixPlugin.DirectLoadInternal;
+                    if (direct != null)
+                    {
+                        Bypass = true;
+                        try
+                        {
+                            __result = direct(replacement, crc);
+                        }
+                        finally
+                        {
+                            Bypass = false;
+                        }
+                        AssetBundleFixPlugin.LogMsg("[R304] 短路直调 LoadFromMemory_Internal，" +
+                            "实参=" + replacement.Length + " bytes, crc=" + crc +
+                            ", result=" + (__result == null ? "null" : __result.GetType().Name));
+                        return false;
+                    }
+                    AssetBundleFixPlugin.LogMsg("[R304] 无直调委托，保留 __args[0] 替换");
                 }
             }
             catch (Exception e)
             {
-                AssetBundleFixPlugin.LogMsg("[R302/R303] prefix 异常，原样透传: " + e);
+                AssetBundleFixPlugin.LogMsg("[R302/R303/R304] prefix 异常，原样透传: " + e);
             }
+            return true;
         }
     }
 }
