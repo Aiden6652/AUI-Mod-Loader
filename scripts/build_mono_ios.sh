@@ -1210,19 +1210,21 @@ s = s.replace(old, new, 1)
 if '#include <dlfcn.h>' not in s:
     if '#include <config.h>' in s:
         s = s.replace('#include <config.h>',
-                      '#include <config.h>\n#include <dlfcn.h>\n#include <mach/mach.h>\n#include <mach/mach_vm.h>', 1)
+                      '#include <config.h>\n#include <dlfcn.h>\n#include <mach/mach.h>', 1)
     else:
-        s = '#include <dlfcn.h>\n#include <mach/mach.h>\n#include <mach/mach_vm.h>\n' + s
+        s = '#include <dlfcn.h>\n#include <mach/mach.h>\n' + s
 _r300_fn = r'''
 /* [R300] R197 SKIP UnityEngine.Object cctor 后，在本编译单元内一次性回填
    Mono 侧全部 NativeMethodInfoPtr_* 静态字段。零宿主符号依赖、零新 JIT 页、
    不重启坏链 cctor、不动 UnityFramework。 */
 #define R300_LOG(...) do { fprintf (stderr, "[R300] " __VA_ARGS__); fflush (stderr); } while (0)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static int r300_readable (const void *p)
 {
     if (!p) return 0;
     unsigned char probe[16];
-    mach_msg_type_number_t out = 0;
+    vm_size_t out = 0;
     return vm_read_overwrite (mach_task_self (), (vm_address_t)(uintptr_t)p,
                               sizeof (probe), (vm_address_t)probe, &out) == KERN_SUCCESS
            && out == sizeof (probe);
@@ -1369,8 +1371,9 @@ static void nebula_r300_backfill_object (MonoClass *klass)
     }
     R300_LOG ("backfill UnityEngine.Object: fields=%d ok=%d miss=%d\n", total, ok, miss);
 }
+#pragma clang diagnostic pop
 '''
-_anchor = "mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)"
+_anchor = "gboolean\nmono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)"
 assert _anchor in s, "R300 anchor missing"
 s = s.replace(_anchor, _r300_fn + "\n" + _anchor, 1)
 open(p,'w',encoding='utf-8').write(s)
