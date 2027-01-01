@@ -1,4 +1,4 @@
-// [R292] R290 真机定死：baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
+// [R293] R290 真机定死：baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
 //   il2cpp_runtime_invoke 直接返回 0，按名重解析重试仍 0 -> 与 R245 同根因族：
 //   iOS 上 Unity icall 的 MethodInfo* 虽非 0 但 methodPointer 未绑定。
 //   真修（语义等价、零跳过、零伪造）：il2cpp_resolve_icall 直取 Unity 原生 icall 函数指针，
@@ -14,7 +14,7 @@ using Mono.Cecil.Cil;
 
 class Program
 {
-    const string TAG = "[R292]";
+    const string TAG = "[R293]";
     static MethodReference diagP, diagM, resolveIcall, getPointer;
     static TypeReference tIntPtr;
 
@@ -208,11 +208,11 @@ class Program
                 il.Create(OpCodes.Brtrue, useIcall),
                 il.Create(OpCodes.Br, done),        // icall 不可用：原路径（ldsfld baked ...）
                 useIcall,
-                il.Create(OpCodes.Ldloc, vIcall),
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Call, getPointer),
                 il.Create(OpCodes.Ldloc_1),
                 il.Create(OpCodes.Ldind_I),
+                il.Create(OpCodes.Ldloc, vIcall),   // calli: 函数指针必须最后压（栈顶）
                 il.Create(OpCodes.Calli, csVoid),   // void icall(GameObject*, Il2CppString*)
                 il.Create(OpCodes.Br, ctor.Body.Instructions.Last()), // 跳过原 invoke 路径直达 ret，避免二次构造
                 done);
@@ -250,9 +250,9 @@ class Program
                 il.Create(OpCodes.Brtrue, useIcall),
                 il.Create(OpCodes.Br, done),        // icall 不可用：原路径（R290 兜底 + runtime_invoke）
                 useIcall,
-                il.Create(OpCodes.Ldloc, vIcall),
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Call, getPointer),
+                il.Create(OpCodes.Ldloc, vIcall),   // calli: 函数指针必须最后压（栈顶）
                 il.Create(OpCodes.Calli, csPtr),    // IntPtr icall(GameObject*) -> Transform*
                 il.Create(OpCodes.Stloc_2),
                 il.Create(OpCodes.Ldstr, TAG + " get_transform icallRet"),

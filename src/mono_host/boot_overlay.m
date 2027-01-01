@@ -70,7 +70,7 @@ static CADisplayLink      *g_r279_dl       = nil;
 static int                 g_r279_probe_installed = 0;
 static int                 g_r280_last_dl   = 0;
 
-extern void neb_r288_pump(void);   /* [R292] 主线程 120Hz 等价逐帧驱动注入类型协程 */
+extern void neb_r288_pump(void);   /* [R293] 主线程 120Hz 等价逐帧驱动注入类型协程 */
 
 @interface R279VsyncProbe : NSObject
 - (void)tick:(CADisplayLink *)dl;
@@ -80,12 +80,12 @@ extern void neb_r288_pump(void);   /* [R292] 主线程 120Hz 等价逐帧驱动�
 {
     (void)dl;
     g_r279_dl_ticks++;
-    /* [R292] 品牌页淡出后逐帧驱动 NOS 加载协程；Unity 一旦原生接管，托管泵自退。 */
+    /* [R293] 品牌页淡出后逐帧驱动 NOS 加载协程；Unity 一旦原生接管，托管泵自退。 */
     if (g_boot_done) neb_r288_pump();
 }
 @end
 
-/* [R292] 只读 vsync 探针（原 R279，R283 起去掉 force 重建）：仅登记到达次数，
+/* [R293] 只读 vsync 探针（原 R279，R283 起去掉 force 重建）：仅登记到达次数，
    不调 ObjC 生命周期通知、不调 UnityPause、不改 _displayLink、不唤醒主 runloop。 */
 static void r279_install_probe(void)
 {
@@ -99,17 +99,17 @@ static void r279_install_probe(void)
         [g_r279_dl setPaused:NO];
         g_r279_probe_installed = 1;
         [UIApplication sharedApplication].idleTimerDisabled = YES;
-        printf("[R292] 只读 CADisplayLink 探针已挂主 runloop(Common+Default)，idleTimerDisabled=YES\n");
+        printf("[R293] 只读 CADisplayLink 探针已挂主 runloop(Common+Default)，idleTimerDisabled=YES\n");
         fflush(stdout);
     } @catch (NSException *e) {
-        printf("[R292] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
+        printf("[R293] CADisplayLink 探针安装异常: %s\n", [[e reason] UTF8String]);
         fflush(stdout);
     }
 }
 
 static UIWindow *boot_find_window(void);
 
-/* [R292] Unity 原生 _displayLink 只读检视 + 停滞时调官方 createDisplayLink 恢复：
+/* [R293] Unity 原生 _displayLink 只读检视 + 停滞时调官方 createDisplayLink 恢复：
    R285 真机已证坏跳转重定向命中、SIGBUS 消失、[R283-M] IME ctor ENTER 首次出现，
    但 MoveNext 0 次、t0 仍 120/125 停 mach_msg2_trap → 协程已构造而 Unity 未推进帧。
    R282 只读过 paused=0；R286 补读 timestamp 是否随时间增长，区分「display link 已失效」
@@ -124,13 +124,13 @@ static void r286_check_unity_display_link(void)
 {
     @try {
         Class ufCls = objc_getClass("UnityFramework");
-        if (!ufCls) { printf("[R292] UnityFramework=Nil\n"); return; }
+        if (!ufCls) { printf("[R293] UnityFramework=Nil\n"); return; }
         id uf = ((id (*)(id, SEL))objc_msgSend)((id)ufCls, sel_registerName("getInstance"));
         if (!uf || ![uf respondsToSelector:@selector(appController)]) {
-            printf("[R292] UnityFramework getInstance/appController 不可用\n"); return;
+            printf("[R293] UnityFramework getInstance/appController 不可用\n"); return;
         }
         id ac = ((id (*)(id, SEL))objc_msgSend)(uf, sel_registerName("appController"));
-        if (!ac) { printf("[R292] appController=nil\n"); return; }
+        if (!ac) { printf("[R293] appController=nil\n"); return; }
         id dl = [ac valueForKey:@"_displayLink"];
         double ts = (dl && [dl respondsToSelector:@selector(timestamp)]) ? [dl timestamp] : -1.0;
         int paused = (dl && [dl respondsToSelector:@selector(isPaused)]) ? (int)[dl isPaused] : -1;
@@ -139,20 +139,20 @@ static void r286_check_unity_display_link(void)
         int stall = (ts > 0 && g_r286_last_ts > 0 && ts <= g_r286_last_ts);
         if (stall) g_r286_stall++; else g_r286_stall = 0;
         g_r286_last_ts = ts;
-        printf("[R292] UnityDL ts=%.4f paused=%d stall=%d/%d repaint=%d create=%d\n",
+        printf("[R293] UnityDL ts=%.4f paused=%d stall=%d/%d repaint=%d create=%d\n",
                ts, paused, g_r286_stall, 3, repaint, create);
         if (g_r286_stall >= 3 && g_r286_rebuild < 2) {
             g_r286_rebuild++;
             g_r286_stall = 0;
             if (create) {
                 ((void (*)(id, SEL))objc_msgSend)(ac, sel_registerName("createDisplayLink"));
-                printf("[R292] 官方 -[UnityAppController createDisplayLink] 已调用 #%d\n", g_r286_rebuild);
+                printf("[R293] 官方 -[UnityAppController createDisplayLink] 已调用 #%d\n", g_r286_rebuild);
             } else {
-                printf("[R292] createDisplayLink 不可用，不采取动作 #%d\n", g_r286_rebuild);
+                printf("[R293] createDisplayLink 不可用，不采取动作 #%d\n", g_r286_rebuild);
             }
         }
     } @catch (NSException *e) {
-        printf("[R292] UnityDL 检视异常: %s\n", [[e reason] UTF8String]);
+        printf("[R293] UnityDL 检视异常: %s\n", [[e reason] UTF8String]);
     }
     fflush(stdout);
 }
@@ -165,8 +165,8 @@ static void r279_report_keepalive(int ticks)
     int dl = g_r279_dl_ticks;
     int delta = dl - g_r280_last_dl;
     g_r280_last_dl = dl;
-    /* [R292] 只读心跳 + Unity 原生 displayLink 时间戳检视（停滞 3 轮才调官方 createDisplayLink）。 */
-    printf("[R292] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s boot_done=%d\n",
+    /* [R293] 只读心跳 + Unity 原生 displayLink 时间戳检视（停滞 3 轮才调官方 createDisplayLink）。 */
+    printf("[R293] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s boot_done=%d\n",
            ticks, dl, delta, mbuf, g_boot_done);
     r286_check_unity_display_link();
     fflush(stdout);
