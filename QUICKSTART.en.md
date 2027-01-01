@@ -44,7 +44,7 @@ Host logs go to syslog and to log files under `Documents/` on the device. Key ma
 | Marker | Meaning |
 |---|---|
 | `[host][R277]` | Current host version banner |
-| `[R281] case=1 / case=2` | No vsync→rebuild CADisplayLink driver; vsync present→`dlopen` UnityFramework + `UnityPause(0)` + `_displayLink` 恢复 to restore Unity frame callback |
+| `[R282] case=1 / case=2` | No vsync→rebuild CADisplayLink driver; vsync present→`-[UnityFramework pause:false]` 真调 UnityPause + `_displayLink` 恢复 to restore Unity frame callback |
 | `[R278] t0 pulse` | 125×8ms Unity main-thread PC pulse per round (unique_pc / top5) separating running vs halted frames |
 | `[R277] 分组` | Groups waiting threads by `(pc,lr,x16)` and dumps AAPCS64 fp chains + 8 stack words per representative to identify the awaited lock/port |
 | `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |
