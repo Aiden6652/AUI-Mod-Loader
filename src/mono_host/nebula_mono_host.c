@@ -5110,6 +5110,26 @@ int nebula_method_readable(const void *method)
     return 1;
 }
 
+/* [R291] 宿主侧可靠指针/方法诊断：走 hlog 直接落 nebula_host.txt。
+   R290 真机证明 Console.WriteLine(string,object) 在本 iOS Mono 上把 boxed IntPtr
+   格式化成空串（打点行只剩 "ptr="），故诊断改由宿主导出函数完成。
+   只读 method+8（IL2CPP MethodInfo::methodPointer），且仅在页可读时读取，零解引用野指针。 */
+__attribute__((visibility("default")))
+void nebula_diag_p(const char *tag, const void *p)
+{
+    hlog("[R291] %s=%p\n", tag ? tag : "?", p);
+}
+
+__attribute__((visibility("default")))
+void nebula_diag_m(const char *tag, const void *method, const void *obj)
+{
+    int readable = nebula_method_readable(method);
+    const void *mp = NULL;
+    if (readable && method) mp = *(const void * const *)((const char *)method + 8);
+    hlog("[R291] %s method=%p readable=%d methodPointer=%p obj=%p\n",
+         tag ? tag : "?", method, readable, mp, obj);
+}
+
 static int nebula_is_tramp(uintptr_t base) {
     for (int i = 0; i < g_nebula_tramp_n; i++)
         if (g_nebula_tramp[i].base == base) return 1;
@@ -6393,6 +6413,16 @@ static void *boot_thread_impl(void *arg) {
              " 用 il2cpp_object_get_class + il2cpp_class_get_method_from_name 按名重解析并重试;\n"
              " 正常路径零语义变化, 打点 [R290] ptr/exc 暴露真实原生指针。\n"
              " 0 降级、不改 UnityFramework、不碰模组 IL、零跳过零伪造、与 PC 原生联机一致。\n");
+        hlog("[host][R291] ===== R290 真机否定按名重解析：改走 Unity icall 直调 + 宿主可靠指针诊断 =====\n"
+             " R290 真机 BUILD=c0509d0：[R290] resolve 一次未出现 -> baked NativeMethodInfoPtr 非 0；\n"
+             " 但 [R290] get_transform invoke=0 且按名重试后仍 0，CoLoadNebula 首帧仍同一 NRE。\n"
+             " 与 R245 同根因族：iOS 上 Unity icall 的 MethodInfo* 非 0 却 methodPointer 未绑定；\n"
+             " Console.WriteLine(string,object) 在本 iOS Mono 上把 boxed IntPtr 打成空串。\n"
+             " R291 真修：prebuilt-interop/UnityEngine.CoreModule.dll 的 GameObject::.ctor(string)\n"
+             " 与 ::get_transform() 用 il2cpp_resolve_icall 直取原生 icall 函数指针，非 0 即 calli\n"
+             " 直接调原生实现（与 PC 语义等价、零跳过零伪造），为 0 则保留 R290 原路径；\n"
+             " 诊断由宿主导出 nebula_diag_p / nebula_diag_m 走 hlog 直写（method/可读/methodPointer/obj）。\n"
+             " 不改 UnityFramework、不碰模组 IL、零降级、与 PC 原生联机一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"
