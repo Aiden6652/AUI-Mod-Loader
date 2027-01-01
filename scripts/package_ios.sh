@@ -94,7 +94,7 @@ else
   echo "    ⚠ 未找到 $PREBUILT —— 未随包发布 interop（R60 dylib 内已内嵌，仍可运行）"
 fi
 
-echo "=== [2.6/5] 服务器列表滑动补丁 + 单一 dylib 校验 ==="
+echo "=== [2.6/5] 内置插件 + 单一 dylib 校验 ==="
 # [R60] 用户私服太多，原版下拉一屏只放得下 3 个、其余飞出屏幕。
 #   插件用 Harmony patch ServerDropdown.OpenServerDropdown，拉长 viewport/content 并
 #   强制竖向滚动；全 try/catch，失败也不影响 NOS。
@@ -105,6 +105,23 @@ if [ -f "$PLUGIN" ]; then
   echo "    已植入 AUI.ServerScroll.dll（服务器列表滑动/拉长）"
 else
   echo "    ⚠ 未找到 $PLUGIN（可跑 bash src/plugins/ServerScroll/build.sh 重新编译）"
+fi
+
+# [R302] 内置 AssetBundle 平台标记加载期转换器：PC 摘出的 NOS 模组内嵌 UnityFS
+#   SerializedFile m_TargetPlatform=5(Windows)，iOS(9) 拒绝 LoadFromMemory。
+#   本插件在加载期把 5 改成 9 并重打包为未压缩 UnityFS，不改任何 Shader/纹理字节，
+#   零改 UnityFramework，非 Windows bundle 或异常均原样透传。
+FIX_SRC="$ROOT/src/plugins/AssetBundleFix/IceInEx.AssetBundleFix.dll"
+FIX_BUILD="$ROOT/src/plugins/AssetBundleFix/build.sh"
+if [ ! -f "$FIX_SRC" ] && [ -f "$FIX_BUILD" ]; then
+  bash "$FIX_BUILD"
+fi
+if [ -f "$FIX_SRC" ]; then
+  mkdir -p "$OUT/BepInEx/plugins"
+  cp "$FIX_SRC" "$OUT/BepInEx/plugins/"
+  echo "    已植入 IceInEx.AssetBundleFix.dll（[R302] Windows AssetBundle→iOS 加载期转换）"
+else
+  echo "    ⚠ 未找到 $FIX_SRC（可跑 bash src/plugins/AssetBundleFix/build.sh 重新编译）"
 fi
 NDYLIB="$(find "$OUT" -name '*.dylib' | wc -l | tr -d ' ')"
 echo "    包内原生 dylib 数: $NDYLIB（R60 必须 = 1：dobby + 5 个 libSystem shim 全静态并入主 dylib）"

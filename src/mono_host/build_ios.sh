@@ -1289,6 +1289,19 @@ if os.path.isfile(scroll_plugin):
 else:
     print("!! [R82] 没找到 AUI.ServerScroll.dll，滑动插件不会进包", file=sys.stderr)
 
+# 7) [R302] 内置 AssetBundle Windows→iOS 平台标记加载期转换器（BepInEx 插件）。
+#    PC 摘出的 NOS 模组内嵌 UnityFS 的 SerializedFile m_TargetPlatform=5(Windows)，
+#    iOS(9) 的 AssetBundle.LoadFromMemory 直接拒绝加载并导致 NebulaAsset.Load<Shader> NRE。
+#    本插件用 HarmonyX Prefix 在加载期把 platform 5 改成 9 并重打包为未压缩 UnityFS，
+#    不改任何 Shader/纹理字节、零改 UnityFramework；非 Windows bundle 或异常原样透传。
+#    同样带 "plugin/" 前缀：宿主启动释放到 Documents/BepInEx/plugins，由 BepInEx 自动加载。
+r302_plugin = os.path.join(root_dir, "..", "plugins", "AssetBundleFix", "IceInEx.AssetBundleFix.dll")
+if os.path.isfile(r302_plugin):
+    add("plugin/IceInEx.AssetBundleFix.dll", open(r302_plugin, "rb").read())
+    print("   [R302] IceInEx.AssetBundleFix.dll 已内嵌（AssetBundle 平台转换，%d bytes）" % os.path.getsize(r302_plugin))
+else:
+    print("!! [R302] 没找到 IceInEx.AssetBundleFix.dll，AssetBundle 平台转换不会进包", file=sys.stderr)
+
 buf = struct.pack("<I", 0x4E424C31)  # 'NBL1'
 buf += struct.pack("<I", len(entries))
 for name, data in entries:

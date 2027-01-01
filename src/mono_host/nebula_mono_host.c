@@ -1488,10 +1488,10 @@ static int nebula_blob_extract_plugins(const char *dest) {
         size_t w = fwrite(g_entries[i].data, 1, g_entries[i].size, f);
         fclose(f);
         if (w != g_entries[i].size) { printf("[host][r82] !! 插件写入不完整: %s\n", p); continue; }
-        printf("[host][r82] 滑动插件已落盘 -> %s (%u bytes)\n", p, g_entries[i].size);
+        printf("[host][r82] 内置插件已落盘 -> %s (%u bytes)\n", p, g_entries[i].size);
         n++;
     }
-    if (!n) printf("[host][r82] !! blob 里没有 plugin/ 条目，滑动插件不会加载\n");
+    if (!n) printf("[host][r82] !! blob 里没有 plugin/ 条目，内置插件不会加载\n");
     return n;
 }
 

@@ -50,6 +50,9 @@ src/mono_host/out/
 # 例外：[R60] 预编译的服务器列表滑动补丁（BepInEx IL2CPP 插件，随包发布）
 !src/plugins/ServerScroll/
 !src/plugins/ServerScroll/*.dll
+# 例外：[R302] 预编译的 AssetBundle Windows→iOS 加载期转换器（BepInEx IL2CPP 插件，随包发布）
+!src/plugins/AssetBundleFix/
+!src/plugins/AssetBundleFix/*.dll
 *.zip
 *.dat
 metadata/
