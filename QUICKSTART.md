@@ -44,7 +44,7 @@ bash src/mono_host/build_ios.sh "$HOME/mono-installs"
 | 标记 | 含义 |
 |---|---|
 | `[host][R277]` | 当前宿主版本 banner |
-| `[R291] 心跳` / `[R283-M]` / `[R283-IMG]` | 只读 vsync 心跳；`[R283-M] WrapToIl2Cpp ENTER`、`IME ctor ENTER`、`MoveNext ENTER/RET=1/0` 判断加载协程是否被 Unity 驱动；`[R283-IMG]` 镜像基址表与 fp 链 `<镜像>+0x<偏移>` 定位停帧归属 |
+| `[R292] 心跳` / `[R283-M]` / `[R283-IMG]` | 只读 vsync 心跳；`[R283-M] WrapToIl2Cpp ENTER`、`IME ctor ENTER`、`MoveNext ENTER/RET=1/0` 判断加载协程是否被 Unity 驱动；`[R283-IMG]` 镜像基址表与 fp 链 `<镜像>+0x<偏移>` 定位停帧归属 |
 | `[R278] t0 pulse` | 每轮 125×8ms 读 Unity 主线程 PC，统计 unique_pc 与 top5，区分在跑帧与停帧 |
 | `[R277] 分组` | 按 `(pc,lr,x16)` 对等待线程分组，给代表线程打 AAPCS64 fp 链与栈顶 8 字，定位主线程等待的锁/端口 |
 | `PatchAll seq=... ok=...` | BepInEx 补丁进度（R265 真机为 `seq=339 ok=330`） |

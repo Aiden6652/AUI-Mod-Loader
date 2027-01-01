@@ -1,4 +1,4 @@
-// [R291] R290 真机定死：baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
+// [R292] R290 真机定死：baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
 //   il2cpp_runtime_invoke 直接返回 0，按名重解析重试仍 0 -> 与 R245 同根因族：
 //   iOS 上 Unity icall 的 MethodInfo* 虽非 0 但 methodPointer 未绑定。
 //   真修（语义等价、零跳过、零伪造）：il2cpp_resolve_icall 直取 Unity 原生 icall 函数指针，
@@ -14,7 +14,7 @@ using Mono.Cecil.Cil;
 
 class Program
 {
-    const string TAG = "[R291]";
+    const string TAG = "[R292]";
     static MethodReference diagP, diagM, resolveIcall, getPointer;
     static TypeReference tIntPtr;
 
@@ -214,6 +214,7 @@ class Program
                 il.Create(OpCodes.Ldloc_1),
                 il.Create(OpCodes.Ldind_I),
                 il.Create(OpCodes.Calli, csVoid),   // void icall(GameObject*, Il2CppString*)
+                il.Create(OpCodes.Br, ctor.Body.Instructions.Last()), // 跳过原 invoke 路径直达 ret，避免二次构造
                 done);
             Console.WriteLine(TAG + " + GameObject::.ctor(string) icall 直调 + 宿主打点");
         }
@@ -230,6 +231,9 @@ class Program
             var ldsfldTr = getTr.Body.Instructions.First(i => i.OpCode == OpCodes.Ldsfld &&
                 i.Operand is FieldReference f && f.Name.StartsWith("NativeMethodInfoPtr_get_transform"));
             var stloc1 = getTr.Body.Instructions.First(i => i.OpCode == OpCodes.Stloc_1);
+            var raiseTarget = getTr.Body.Instructions.First(i => i.OpCode == OpCodes.Ldloc_0 &&
+                i.Next != null && i.Next.OpCode == OpCodes.Call &&
+                i.Next.Operand is MethodReference mrr && mrr.Name == "RaiseExceptionIfNecessary");
             InsertBefore(il, stloc1.Next,
                 il.Create(OpCodes.Ldstr, TAG + " get_transform method"),
                 il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldTr.Operand),
@@ -254,6 +258,10 @@ class Program
                 il.Create(OpCodes.Ldstr, TAG + " get_transform icallRet"),
                 il.Create(OpCodes.Ldloc_2),
                 il.Create(OpCodes.Call, diagP),
+                il.Create(OpCodes.Ldc_I4_0),
+                il.Create(OpCodes.Conv_U),
+                il.Create(OpCodes.Stloc_0),          // 清原生异常槽 V_0
+                il.Create(OpCodes.Br, raiseTarget),  // 跳过原 invoke/R290 重试，直达返回序列
                 done);
             Console.WriteLine(TAG + " + GameObject::get_transform() icall 直调 + 宿主打点");
         }

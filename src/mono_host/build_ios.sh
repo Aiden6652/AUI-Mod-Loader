@@ -1216,27 +1216,30 @@ else
   echo "   [R290] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
 
-# [R291] R290 真机（BUILD=c0509d0）证 baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
+# [R292] R290 真机（BUILD=c0509d0）证 baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
 #   但 il2cpp_runtime_invoke 直接返回 0、按名重解析重试仍 0；且 Console.WriteLine(string,object)
 #   在本 iOS Mono 上把 boxed IntPtr 打为空串。R245 已证 iOS 上 Unity icall 的 MethodInfo* 非 0
 #   却 methodPointer 未绑定。真修：il2cpp_resolve_icall 直取原生 icall 函数指针，非 0 时 calli
 #   直接调原生实现（与 PC 语义等价，零跳过零伪造），为 0 时安全保留 R290 原路径；
 #   并用宿主导出 nebula_diag_p / nebula_diag_m（hlog）替代空串打点。
+#   [R292] 修 R291 icall 成功分支 fall-through 到原 il2cpp_runtime_invoke 的致命问题：
+#     ctor 会二次构造、get_transform 的 icall 结果被原路径返回的 0 覆盖；
+#     现 icall 成功即 br 跳过原 invoke/R290 重试段，直达 ret / 返回序列。
 if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
    [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
   D291_PROJ="$ROOT/../../tools/patch_r291/patch_r291.csproj"
   if [ -f "$D291_PROJ" ]; then
-    echo "   [R291] GameObject icall 直调 + 宿主指针诊断（幂等）..."
+    echo "   [R292] GameObject icall 直调 + 宿主指针诊断（幂等）..."
     dotnet run --project "$D291_PROJ" -c Release -- \
       "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
       "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R291] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
+      { echo "   [R292] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
   else
-    echo "   [R291] ✗ 找不到 $D291_PROJ，拒绝产出" >&2; exit 1
+    echo "   [R292] ✗ 找不到 $D291_PROJ，拒绝产出" >&2; exit 1
   fi
 else
-  echo "   [R291] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
+  echo "   [R292] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
 
 # [R284] 纯诊断插桩（0 行为改变）：给 BepInEx.Unity.IL2CPP.dll 的
