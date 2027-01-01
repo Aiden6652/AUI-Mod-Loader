@@ -1186,7 +1186,11 @@ new = ("mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)\n"
        +T+T+T+'const char *_r197ns = m_class_get_name_space (klass) ? m_class_get_name_space (klass) : "";\n'
        +T+T+T+'const char *_r197cn = m_class_get_name (klass) ? m_class_get_name (klass) : "";\n'
        +T+T+T+"int _r197_bad = 0;\n"
-       +T+T+T+'if (!strcmp (_r197ns, "UnityEngine") && !strcmp (_r197cn, "Object")) _r197_bad = 1;\n'
+       +T+T+T+'/* [R301] UnityEngine.Object 不再 SKIP：R300 真机证实 86 个 NativeMethodInfoPtr_*\n'
+       +T+T+T+'   回填后 op_Inequality 仍 NRE——cctor 还负责 NativeClassPtr +\n'
+       +T+T+T+'   il2cpp_runtime_class_init(native UnityEngine.Object) + 4 个 NativeFieldInfoPtr_*，\n'
+       +T+T+T+'   缺 native 类初始化导致 AOT op_Inequality 抛 NRE。R207 拆坏 hook 环、R205 修 image\n'
+       +T+T+T+'   映射、R208 放开 Il2CppSystem.Type 已真机证伪活锁前提，故恢复原样执行 cctor。 */\n'
        +T+T+T+'if (!strcmp (_r197ns, "Il2CppSystem") && !strcmp (_r197cn, "Object")) _r197_bad = 1;\n'
        +T+T+T+'/* [R208] Il2CppSystem.Type 移出 SKIP: R207拆坏hook环+R205修image映射后活锁前提已消失;\n'
        +T+T+T+'   继续SKIP会使其 NativeClassPtr=0 -> Il2CppReferenceArray<Type>断言崩。放开执行设指针。 */\n'
