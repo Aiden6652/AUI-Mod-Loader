@@ -44,7 +44,7 @@ Host logs go to syslog and to log files under `Documents/` on the device. Key ma
 | Marker | Meaning |
 |---|---|
 | `[host][R277]` | Current host version banner |
-| `[R293] heartbeat` / `[R283-M]` / `[R283-IMG]` | Read-only vsync heartbeat; `[R283-M] WrapToIl2Cpp ENTER`, `IME ctor ENTER`, `MoveNext ENTER/RET=1/0` show whether Unity drives the loading coroutine; `[R283-IMG]` image base table and fp-chain `<image>+0x<offset>` pinpoint the stall |
+| `[R294] heartbeat` / `[R283-M]` / `[R283-IMG]` | Read-only vsync heartbeat; `[R283-M] WrapToIl2Cpp ENTER`, `IME ctor ENTER`, `MoveNext ENTER/RET=1/0` show whether Unity drives the loading coroutine; `[R283-IMG]` image base table and fp-chain `<image>+0x<offset>` pinpoint the stall |
 | `[R278] t0 pulse` | 125×8ms Unity main-thread PC pulse per round (unique_pc / top5) separating running vs halted frames |
 | `[R277] 分组` | Groups waiting threads by `(pc,lr,x16)` and dumps AAPCS64 fp chains + 8 stack words per representative to identify the awaited lock/port |
 | `PatchAll seq=... ok=...` | BepInEx patch progress (`seq=339 ok=330` on R265 device) |

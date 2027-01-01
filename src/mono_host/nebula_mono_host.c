@@ -5126,8 +5126,22 @@ void nebula_diag_m(const char *tag, const void *method, const void *obj)
     int readable = nebula_method_readable(method);
     const void *mp = NULL;
     if (readable && method) mp = *(const void * const *)((const char *)method + 8);
-    hlog("[R291] %s method=%p readable=%d methodPointer=%p obj=%p\n",
-         tag ? tag : "?", method, readable, mp, obj);
+    int prot = -1, maxp = -1, share = -1;
+    if (method) {
+        long ps = nebula_ps();
+        vm_address_t page = (vm_address_t)(uintptr_t)method & ~((vm_address_t)ps - 1);
+        vm_address_t a = page;
+        vm_size_t sz = 0;
+        vm_region_basic_info_data_64_t bi;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t mo = MACH_PORT_NULL;
+        if (vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
+                         (vm_region_info_t)&bi, &cnt, &mo) == KERN_SUCCESS && a == page) {
+            prot = bi.protection; maxp = bi.max_protection; share = bi.sharing;
+        }
+    }
+    hlog("[R294] %s method=%p readable=%d methodPointer=%p pageProt=%d pageMax=%d share=%d obj=%p\n",
+         tag ? tag : "?", method, readable, mp, prot, maxp, share, obj);
 }
 
 static int nebula_is_tramp(uintptr_t base) {
@@ -6413,7 +6427,7 @@ static void *boot_thread_impl(void *arg) {
              " 用 il2cpp_object_get_class + il2cpp_class_get_method_from_name 按名重解析并重试;\n"
              " 正常路径零语义变化, 打点 [R290] ptr/exc 暴露真实原生指针。\n"
              " 0 降级、不改 UnityFramework、不碰模组 IL、零跳过零伪造、与 PC 原生联机一致。\n");
-        hlog("[host][R293] ===== R290 真机否定按名重解析：改走 Unity icall 直调 + 宿主可靠指针诊断 =====\n"
+        hlog("[host][R294] ===== R290 真机否定按名重解析：改走 Unity icall 直调 + 宿主可靠指针诊断 =====\n"
              " R290 真机 BUILD=c0509d0：[R290] resolve 一次未出现 -> baked NativeMethodInfoPtr 非 0；\n"
              " 但 [R290] get_transform invoke=0 且按名重试后仍 0，CoLoadNebula 首帧仍同一 NRE。\n"
              " 与 R245 同根因族：iOS 上 Unity icall 的 MethodInfo* 非 0 却 methodPointer 未绑定；\n"
@@ -6427,7 +6441,12 @@ static void *boot_thread_impl(void *arg) {
              " [R293] R292b 真机 BUILD=bed5095：get_transform icall=0x116e65410 命中，但 calli\n"
              " 参数与函数指针压栈顺序反了，CPU 把 GameObject* 当函数地址跳转 SIGSEGV；\n"
              " R293 改为参数先压、函数指针最后压(栈顶)，两处 calli 均对调。\n"
-             " 不改 UnityFramework、不碰模组 IL、零降级、与 PC 原生联机一致。\n");
+             " [R294] R293 真机 BUILD=4a4e643：icall 栈序修正后内部抛 Il2CppExceptionWrapper\n"
+             " -> SIGABRT，且 ctor/get_transform baked MethodInfo 均落在不可读别名页。\n"
+             " R294 禁用 icall 直调；baked 为 0 或不可读时按 il2cpp_class_get_method_from_name\n"
+             " 重解析并回写静态字段，再走原 il2cpp_runtime_invoke（与 PC 一致）；\n"
+             " nebula_diag_m 增加页 prot/max/share 打点。\n"
+             " 不改 UnityFramework、不碰模组 IL、零降级、零跳过零伪造、与 PC 原生联机一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"

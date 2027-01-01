@@ -1,4 +1,4 @@
-// [R293] R290 真机定死：baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
+// [R294] R290 真机定死：baked NativeMethodInfoPtr 非 0（未触发 [R290] resolve），
 //   il2cpp_runtime_invoke 直接返回 0，按名重解析重试仍 0 -> 与 R245 同根因族：
 //   iOS 上 Unity icall 的 MethodInfo* 虽非 0 但 methodPointer 未绑定。
 //   真修（语义等价、零跳过、零伪造）：il2cpp_resolve_icall 直取 Unity 原生 icall 函数指针，
@@ -14,8 +14,8 @@ using Mono.Cecil.Cil;
 
 class Program
 {
-    const string TAG = "[R293]";
-    static MethodReference diagP, diagM, resolveIcall, getPointer;
+    const string TAG = "[R294]";
+    static MethodReference diagP, diagM, resolveIcall, getPointer, methodReadable, objGetClass, classGetMethodByName;
     static TypeReference tIntPtr;
 
     static bool Already(MethodDefinition m)
@@ -155,6 +155,16 @@ class Program
 
         diagP = AddPInvoke(core, go, "nebula_diag_p", core.TypeSystem.String, tIntPtr);
         diagM = AddPInvoke(core, go, "nebula_diag_m", core.TypeSystem.String, tIntPtr, tIntPtr);
+        var mRead = new MethodDefinition("nebula_method_readable",
+            MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.PInvokeImpl
+                | MethodAttributes.HideBySig, core.TypeSystem.Int32);
+        mRead.Parameters.Add(new ParameterDefinition(tIntPtr));
+        mRead.PInvokeInfo = new PInvokeInfo(PInvokeAttributes.CallConvCdecl
+                                            | PInvokeAttributes.CharSetAnsi, "nebula_method_readable",
+                                            go.Methods.First(m => m.Name == "nebula_diag_p").PInvokeInfo.Module);
+        go.Methods.Add(mRead);
+        methodReadable = mRead;
+        Console.WriteLine(TAG + " + 注入 P/Invoke nebula_guard:nebula_method_readable");
 
         // 复用模块已有 IIR scope（0.0.0.0），避免跨程序集版本冲突
         var iirRef = core.GetTypes().SelectMany(t => t.Methods)
@@ -166,6 +176,9 @@ class Program
         resolveIcall = MkRef(iirType, "il2cpp_resolve_icall", tIntPtr, core.TypeSystem.String);
         var baseT = runtime.GetTypes().First(t => t.FullName == "Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase");
         getPointer = core.ImportReference(baseT.Methods.First(m => m.Name == "get_Pointer"));
+        objGetClass = MkRef(iirType, "il2cpp_object_get_class", tIntPtr, tIntPtr);
+        classGetMethodByName = MkRef(iirType, "il2cpp_class_get_method_from_name", tIntPtr,
+                                     tIntPtr, core.TypeSystem.String, core.TypeSystem.Int32);
 
         var ctor = go.Methods.FirstOrDefault(m => m.Name == ".ctor" && m.Parameters.Count == 1 &&
             m.Parameters[0].ParameterType.FullName == "System.String" && m.HasBody);
@@ -190,13 +203,38 @@ class Program
             var stind = ctor.Body.Instructions.First(i => i.OpCode == OpCodes.Stind_I);
             var ldsfldCtor = ctor.Body.Instructions.First(i => i.OpCode == OpCodes.Ldsfld &&
                 i.Operand is FieldReference f && f.Name == "NativeMethodInfoPtr__ctor_Public_Void_String_0");
+            var vFix = new VariableDefinition(tIntPtr);
+            ctor.Body.Variables.Add(vFix);
+            var keepC = il.Create(OpCodes.Nop);
             InsertBefore(il, ctor.Body.Instructions.First(i => i.OpCode == OpCodes.Stloc_1),
-                // 在 localloc 前打点已接线 method（V_2 此时未用）
+                // 在 localloc 前：baked 不可读时按名重解析真 MethodInfo*（栈中立 0->0）
+                il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldCtor.Operand),
+                il.Create(OpCodes.Call, methodReadable),
+                il.Create(OpCodes.Brtrue, keepC),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Call, getPointer),
+                il.Create(OpCodes.Call, objGetClass),
+                il.Create(OpCodes.Ldstr, ".ctor"),
+                il.Create(OpCodes.Ldc_I4_1),
+                il.Create(OpCodes.Call, classGetMethodByName),
+                il.Create(OpCodes.Stloc, vFix),
+                il.Create(OpCodes.Ldstr, TAG + " ctor byname"),
+                il.Create(OpCodes.Ldloc, vFix),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Call, getPointer),
+                il.Create(OpCodes.Call, diagM),
+                il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldCtor.Operand),
+                il.Create(OpCodes.Call, methodReadable),
+                il.Create(OpCodes.Brtrue, keepC),
+                il.Create(OpCodes.Ldloc, vFix),
+                il.Create(OpCodes.Stsfld, (FieldReference)ldsfldCtor.Operand),
+                keepC,
                 il.Create(OpCodes.Ldstr, TAG + " ctor method"),
                 il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldCtor.Operand),
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Call, getPointer),
                 il.Create(OpCodes.Call, diagM));
+            Console.WriteLine(TAG + " + ctor baked 不可读时按名重解析并回写静态字段");
             InsertBefore(il, stind.Next,
                 il.Create(OpCodes.Ldstr, "UnityEngine.GameObject::.ctor(System.String)"),
                 il.Create(OpCodes.Call, resolveIcall),
@@ -205,7 +243,7 @@ class Program
                 il.Create(OpCodes.Ldloc, vIcall),
                 il.Create(OpCodes.Call, diagP),
                 il.Create(OpCodes.Ldloc, vIcall),
-                il.Create(OpCodes.Brtrue, useIcall),
+                il.Create(OpCodes.Brtrue, done), // [R294] 禁用 icall 直调（真机证实抛 Il2CppExceptionWrapper）
                 il.Create(OpCodes.Br, done),        // icall 不可用：原路径（ldsfld baked ...）
                 useIcall,
                 il.Create(OpCodes.Ldarg_0),
@@ -234,7 +272,31 @@ class Program
             var raiseTarget = getTr.Body.Instructions.First(i => i.OpCode == OpCodes.Ldloc_0 &&
                 i.Next != null && i.Next.OpCode == OpCodes.Call &&
                 i.Next.Operand is MethodReference mrr && mrr.Name == "RaiseExceptionIfNecessary");
+            var vFix = new VariableDefinition(tIntPtr);
+            getTr.Body.Variables.Add(vFix);
+            var keepT = il.Create(OpCodes.Nop);
             InsertBefore(il, stloc1.Next,
+                il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldTr.Operand),
+                il.Create(OpCodes.Call, methodReadable),
+                il.Create(OpCodes.Brtrue, keepT),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Call, getPointer),
+                il.Create(OpCodes.Call, objGetClass),
+                il.Create(OpCodes.Ldstr, "get_transform"),
+                il.Create(OpCodes.Ldc_I4_0),
+                il.Create(OpCodes.Call, classGetMethodByName),
+                il.Create(OpCodes.Stloc, vFix),
+                il.Create(OpCodes.Ldstr, TAG + " get_transform byname"),
+                il.Create(OpCodes.Ldloc, vFix),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Call, getPointer),
+                il.Create(OpCodes.Call, diagM),
+                il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldTr.Operand),
+                il.Create(OpCodes.Call, methodReadable),
+                il.Create(OpCodes.Brtrue, keepT),
+                il.Create(OpCodes.Ldloc, vFix),
+                il.Create(OpCodes.Stsfld, (FieldReference)ldsfldTr.Operand),
+                keepT,
                 il.Create(OpCodes.Ldstr, TAG + " get_transform method"),
                 il.Create(OpCodes.Ldsfld, (FieldReference)ldsfldTr.Operand),
                 il.Create(OpCodes.Ldarg_0),
@@ -247,7 +309,7 @@ class Program
                 il.Create(OpCodes.Ldloc, vIcall),
                 il.Create(OpCodes.Call, diagP),
                 il.Create(OpCodes.Ldloc, vIcall),
-                il.Create(OpCodes.Brtrue, useIcall),
+                il.Create(OpCodes.Brtrue, done), // [R294] 禁用 icall 直调（真机证实抛 Il2CppExceptionWrapper）
                 il.Create(OpCodes.Br, done),        // icall 不可用：原路径（R290 兜底 + runtime_invoke）
                 useIcall,
                 il.Create(OpCodes.Ldarg_0),
