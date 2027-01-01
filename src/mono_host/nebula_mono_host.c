@@ -2115,8 +2115,7 @@ static MonoImage  *g_r56_il2cpp_img = NULL;   // BepInEx.Unity.IL2CPP 的 image
    队列快照 + 结束出队；Unity 一旦原生接管 MoveNext，s_NebulaUnityPresent=true，泵整体退出。
    这里由主线程 120Hz vsync 回调驱动，等价 Unity 每帧调度，零跳过零伪造、
    不改不替换 UnityFramework、不改模组、与 PC 联机一致。 */
-extern MonoThread *mono_thread_current(void);
-extern MonoThread *mono_thread_attach(MonoDomain *domain);
+extern void mono_thread_attach(MonoDomain *domain);   /* 与文件内 R63/R68 声明保持一致 */
 static MonoMethod *s_r288_pump_m  = NULL;
 static int         s_r288_tried   = 0;
 static int         s_r288_calls   = 0;
@@ -2125,9 +2124,9 @@ static int         s_r288_errs    = 0;
 void neb_r288_pump(void)
 {
     if (!g_r56_il2cpp_img || !g_r56_domain) return;
-    if (!mono_thread_current()) mono_thread_attach(g_r56_domain);
     if (!s_r288_tried) {
         s_r288_tried = 1;
+        mono_thread_attach(g_r56_domain);   /* 幂等；主线程 R68 已 attach，仅首次兜底 */
         MonoClass *k = mono_class_from_name(g_r56_il2cpp_img,
             "BepInEx.Unity.IL2CPP.Utils.Collections", "Il2CppManagedEnumerator");
         if (k) s_r288_pump_m = mono_class_get_method_from_name(k, "NebulaPump", 0);
