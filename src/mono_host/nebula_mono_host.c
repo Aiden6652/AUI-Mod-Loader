@@ -2531,6 +2531,42 @@ static void nebula_print_string_obj(MonoObject *v, const char *label) {
     if (s && *s) fprintf(stderr, "[host]   %s: %s\n", label, s);
 }
 
+extern MonoString *mono_object_to_string(MonoObject *obj, MonoObject **exc);
+
+/* [R289] R288 真机已证加载协程第一帧抛 NullReferenceException 并 RET=0 结束，
+   但 R88 异常链只扫 .NET 字段名(_stackTraceString 等)，Mono CoreLib 的堆栈
+   不在这些字段里，导致「只有类型和 Message、没有 StackTrace」无法定位空引用行。
+   这里先调 System.Exception.get_StackTrace()(Mono AOT 必编)，再调
+   mono_object_to_string() = Exception.ToString()(含类型/Message/堆栈/内层)，
+   逐层打印到完整诊断链，一次定死 CoLoadNebula 第一帧哪个调用返回 null。 */
+static void nebula_print_exception_stack(MonoObject *exc)
+{
+    /* ① 安全兜底：反射 Exception.StackTrace 属性 getter */
+    MonoMethod *gm = NULL;
+    for (MonoClass *k = mono_object_get_class(exc); k && !gm; k = mono_class_get_parent(k)) {
+        MonoProperty *p = mono_class_get_property_from_name(k, "StackTrace");
+        if (p) gm = mono_property_get_get_method(p);
+    }
+    if (gm) {
+        MonoObject *call_exc = NULL;
+        MonoObject *v = mono_runtime_invoke(gm, exc, NULL, &call_exc);
+        if (v && !call_exc) nebula_print_string_obj(v, "StackTrace");
+        else fprintf(stderr, "[host]   StackTrace 属性调用失败(exc=%d)\n", call_exc ? 1 : 0);
+    } else {
+        fprintf(stderr, "[host]   未找到 Exception.StackTrace getter\n");
+    }
+    /* ② 完整 ToString()：含 Message + StackTrace + InnerException */
+    MonoObject *ts_exc = NULL;
+    MonoString *s = mono_object_to_string(exc, &ts_exc);
+    if (s && !ts_exc) {
+        char *utf = mono_string_to_utf8(s);
+        if (utf && *utf) fprintf(stderr, "[host]   Exception.ToString():\n%s\n", utf);
+    } else {
+        fprintf(stderr, "[host]   Exception.ToString() 不可用(exc=%d)\n", ts_exc ? 1 : 0);
+    }
+    fflush(NULL);
+}
+
 static void nebula_log_exception_chain(MonoObject *exc, int depth) {
     if (!exc || depth > 8) return;              // 防环 / 防过深
     MonoDomain *dom = mono_get_root_domain();
@@ -2538,6 +2574,7 @@ static void nebula_log_exception_chain(MonoObject *exc, int depth) {
     const char *ns = c ? mono_class_get_namespace(c) : "";
     const char *nm = c ? mono_class_get_name(c) : "?";
     fprintf(stderr, "[host]   [%d] 异常类型: %s.%s\n", depth, ns ? ns : "", nm ? nm : "?");
+    nebula_print_exception_stack(exc);
 
     // 字符串字段：两套 CoreLib 的并集，缺哪个就静默跳过（不会崩）
     const char *str_fields[][2] = {
@@ -6344,18 +6381,15 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
-        hlog("[host][R288] ===== 真修 Unity 未驱动注入类型协程：120Hz 等价逐帧泵 =====\n"
-             " R287 真机 BUILD=6d13829：合法 JIT W^X 窗口已恢复 166 次、活锁熔断 4 次,\n"
-             " 心跳稳定 ticks=4300、UnityDL 120Hz、SIGBUS/InvalidProgramException 全无;\n"
-             " [R283-M] WrapToIl2Cpp ENTER + IME ctor ENTER 已出, 但 MoveNext 425s 0 次,\n"
-             " NebulaLog.txt 只有 37 字节文件头。加载链与 Unity 帧驱动都正常,\n"
-             " 唯一卡点是 iOS 上 Unity 对 ClassInjector 注入类型的协程桥失效。\n"
-             " R288 真修(0 跳过 0 伪造): BepInEx.Unity.IL2CPP.dll 的\n"
-             " Il2CppManagedEnumerator 新增静态 NebulaPump(): .ctor 登记实例、逐帧\n"
-             " 调用原版 MoveNext(保留全部 [R283-M] 打点)、队列快照+结束出队;\n"
-             " MoveNext 一旦被 Unity 原生调用即置 s_NebulaUnityPresent, 泵整体退出。\n"
-             " 宿主在 120Hz vsync 回调经 mono_runtime_invoke 驱动, 等价 Unity 每帧调度;\n"
-             " 不改不替换 UnityFramework、不改模组、与 PC 联机一致。\n");
+        hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
+             " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
+             " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"
+             " 旧 R88 异常链只扫 .NET 字段名(_stackTraceString 等)，Mono CoreLib 的堆栈不在\n"
+             " 其中，日志只有类型与 Message、无行号。\n"
+             " R289 在 C 层异常链统一加 Exception.StackTrace 属性 getter +\n"
+             " mono_object_to_string()(Exception.ToString()，含堆栈与 InnerException)，\n"
+             " 一处覆盖全部托管异常，不动 IL、不打 nullguard、不猜空引用位置，\n"
+             " 拿到真实堆栈再针对真修。零跳过、零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
         hlog("[host][R278] ===== 零行为改变：新增 t0 主线程 1s PC 高频脉冲，区分「Unity 在跑帧但 NOS 黑」与「Unity 停帧」 =====\n"
              " R277 真机已证 NOS CoLoadNebula 协程启动（WrapToIl2Cpp + Il2CppManagedEnumerator\n"
              " + NebulaLogo 贴图 mirror-once 警告），且 Logo/文字在世界坐标正中，(0,0.2,-5) 与\n"

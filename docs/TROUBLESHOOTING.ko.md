@@ -10,7 +10,7 @@
 
 | 마커 | 의미 | 조치 |
 |---|---|---|
-| `[host][R288]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
+| `[host][R289]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
 | `[R288] 하트비트` / `[R288] UnityDL` / `[R288] NebulaPump 해석` / `[R288] NebulaPump calls` / `[R288-M] NebulaPump drove managed coroutine frames` | 읽기 전용 100ms 메인 큐 하트비트 + 120Hz vsync 프로브; Unity 복구 알림 미발행 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 패치 진행 완료 | 정상 |

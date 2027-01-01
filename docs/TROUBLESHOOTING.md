@@ -10,7 +10,7 @@
 
 | 标记 | 含义 | 处理 |
 |---|---|---|
-| `[host][R288]` | 宿主版本 banner | 确认测的是当前包 |
+| `[host][R289]` | 宿主版本 banner | 确认测的是当前包 |
 | `[R288] 心跳` / `[R288] UnityDL` / `[R288] 解析 NebulaPump` / `[R288] NebulaPump calls` / `[R288-M] NebulaPump drove managed coroutine frames` | 只读 100ms 主队列心跳 + 120Hz vsync 探针，不再投递任何 Unity 恢复通知 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 补丁进度已跑满 | 正常 |
