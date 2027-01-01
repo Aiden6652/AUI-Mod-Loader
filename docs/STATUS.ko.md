@@ -34,6 +34,7 @@
 | R293 | calli 스택 순서 수정; 실기기에서 icall 내부 Il2CppExceptionWrapper → SIGABRT, R294 이름 기반 재해석으로 대체 |
 | R294 | 실기기 증명: baked 포인터 비0이나 invoke=0·이름 기반 재시도도 0; il2cpp_resolve_icall + calli로 Unity 네이티브 icall 직호출, 호스트 hlog 진단；icall 성공 시 원래 invoke/R290 재시도 구간 건너뜀(이중 생성·결과 덮어쓰기 방지)；R292b 실기기: icall 확인·calli 스택 순서 반대, R294에서 대체；icall 직호출 비활성화, 읽기불가 baked MethodInfo 이름 재해석 후 원래 runtime_invoke, 페이지 속성 진단 추가 |
 | R294b/c | Mach 필드 `sharing→shared` 수정; R125 `vm_region_64` 오판을 `vm_read_overwrite` 실측으로 교체; CI 통과, 실기기 검증 대기 |
+| R295 | 범용 MethodInfo 이름 기반 리바인딩(`nebula_method_resolve`) + `Object::op_Inequality/op_Equality` 폴백(R245 미바인딩 계열); CI 대기 |
 | R289 | 예외 체인에 `Exception.StackTrace` + `Exception.ToString()` 추가로 NOS 로딩 코루틴 첫 프레임 `NullReferenceException` 실제 스택 확정(동작 변경 0) |\n| R288 | Unity가 주입 코루틴을 구동하지 않을 때 메인 스레드 120Hz 등가 프레임 펌프 `NebulaPump()` 활성화(Unity 인계 시 자체 종료, 건너뜀·위조 0) |\n| R287 | R285가 합법 JIT W^X 창을 오판해 hits=1024/2048 라이브락으로 MoveNext 정지; PC 페이지 R-X 복귀 대기 후 제자리 재실행 + 8회 차단(건너뜀·위조 0) |\n| R286 | R285 크래시 해결 및 `IME ctor` 최초 출력, `MoveNext`는 0회; 하트비트가 `_displayLink.timestamp` 읽기 전용 관측 후 3회 연속 정지 시에만 공식 `createDisplayLink` 호출(UnityFramework 수정·교체 없음) |\n| R285 | 잘못된 분기 총入口 `pc_noexec270`이 현재 `protection`을 검사하도록 수정(R284 `prot=0x3 max=0x7` SIGBUS 누락 해결), 원본 AOT 타깃으로 등가 리다이렉트·건너뜀·위조 0 |
 | R284 | R283 진단 삽입의 불법 IL(void `Console.WriteLine` 뒤 여분 `pop`→`WrapToIl2Cpp` `InvalidProgramException`) 수정, IL 스택 검증기 추가, 이미지 심볼화를 최근 베이스로 변경(동작 변경 0) |
 | R283 | 무효가 확인된 반복 Unity 복구 알림 제거 후 읽기 전용 하트비트만 유지; `[R283-M]` 코루틴 구동 프로브와 dyld 이미지 스냅샷으로 t0 fp 체인 심볼화하여 블랙스크린 원인 특정(동작 변경 0) |

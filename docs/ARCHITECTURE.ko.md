@@ -75,3 +75,4 @@ R266에서 잘못된 분기 상한을 256에서 **4096**으로 올려 R261 명�
 ## MethodInfo 가독성 가드 (R125 → R294c)
 
 `vm_region_64`는 조회 주소 이상의 첫 region 시작만 반환하므로 `a == page`가 아닌 `a <= page < a+sz`로 판정하고 `vm_read_overwrite`로 `methodPointer@+8` 포함 16바이트를 실측해야 한다; R294c 전 오판으로 `il2cpp_runtime_invoke`가 항상 0을 반환했다.
+R295는 위 가드 위에 `nebula_method_resolve`를 추가해 `methodPointer==0`일 때 `il2cpp_method_get_name` / `il2cpp_method_get_declaring_type` / `il2cpp_method_get_param_count` + `il2cpp_class_get_method_from_name`으로 바인딩된 `MethodInfo*`를 재바인딩한다; 정상 경로는 원래 포인터 반환.
