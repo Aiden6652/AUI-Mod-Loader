@@ -44,7 +44,7 @@ SideStore / Sideloadly / LiveContainer 등으로 사이드로드 설치합니다
 | 마커 | 의미 |
 |---|---|
 | `[host][R277]` | 현재 호스트 버전 배너 |
-| `[R289] 하트비트` / `[R283-M]` / `[R283-IMG]` | 읽기 전용 vsync 하트비트; `[R283-M] WrapToIl2Cpp ENTER`, `IME ctor ENTER`, `MoveNext ENTER/RET=1/0`로 로딩 코루틴 구동 여부 판정; `[R283-IMG]` 이미지 베이스 표 및 fp 체인 `<이미지>+0x<오프셋>`으로 정지 위치 특정 |
+| `[R290] 하트비트` / `[R283-M]` / `[R283-IMG]` | 읽기 전용 vsync 하트비트; `[R283-M] WrapToIl2Cpp ENTER`, `IME ctor ENTER`, `MoveNext ENTER/RET=1/0`로 로딩 코루틴 구동 여부 판정; `[R283-IMG]` 이미지 베이스 표 및 fp 체인 `<이미지>+0x<오프셋>`으로 정지 위치 특정 |
 | `[R278] t0 pulse` | 라운드당 125×8ms Unity 메인 스레드 PC 펄스(unique_pc/top5), 프레임 진행/정지 판별 |
 | `[R277] 分组` | 대기 스레드를 `(pc,lr,x16)`별 그룹화해 대표 스레드의 AAPCS64 fp 체인 + 스택 8워드 기록, 대기 락/포트 특정 |
 | `PatchAll seq=... ok=...` | BepInEx 패치 진행(R265 실기기 `seq=339 ok=330`) |

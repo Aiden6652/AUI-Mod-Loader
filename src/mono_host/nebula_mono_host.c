@@ -6381,6 +6381,18 @@ static void *boot_thread_impl(void *arg) {
              " 修法: 新增 (LR,target) 重复计数表, 同一对命中 >=4 次即确认为坏跳转对, 之后仅凭"
              " x17==PC + LR R-X + LR-4 解 BL + 目标 R-X 联合把关即可重定向, 不再受 PC 处字节约束;"
              " 合法 JIT W^X 窗口的 LR 分散在 Mono JIT 各处, 零误伤。0降级, 不碰 IPA/模组dll/PC 原生联机。");
+        hlog("[host][R290] ===== 堆栈定位 CreateObject NRE，真修 GameObject 原生桥（按名重解析兜底）=====\n"
+             " R289 真机完整堆栈: CoLoadNebula+MoveNext -> UnityHelper.CreateObject<SpriteRenderer>\n"
+             " -> UnityHelper.CreateObject(string,Transform,Vector3,out Transform,int?) 抛 NRE。\n"
+             " 反编译 IL 唯一可能: UnityEngine.GameObject::get_transform() 返回 null ->\n"
+             " IL_0018 callvirt Transform::SetParent 解引用空 receiver(newobj 不可能返回 null)。\n"
+             " interop 内 get_transform() 返回 null 条件 = il2cpp_runtime_invoke 返回 0 且\n"
+             " RaiseExceptionIfNecessary(0) 不抛 -> ldnull; ret（R123/R125 守卫降级同族）。\n"
+             " R290 在 prebuilt-interop/UnityEngine.CoreModule.dll 的 GameObject::.ctor(string)\n"
+             " 与 ::get_transform() 加栈中立兜底: baked NativeMethodInfoPtr==0 或 invoke 返回 0 时\n"
+             " 用 il2cpp_object_get_class + il2cpp_class_get_method_from_name 按名重解析并重试;\n"
+             " 正常路径零语义变化, 打点 [R290] ptr/exc 暴露真实原生指针。\n"
+             " 0 降级、不改 UnityFramework、不碰模组 IL、零跳过零伪造、与 PC 原生联机一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"

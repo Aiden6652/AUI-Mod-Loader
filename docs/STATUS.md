@@ -2,7 +2,7 @@
 
 [English](STATUS.en.md) · [한국어](STATUS.ko.md)
 
-> 最近更新：2027-01-01 / R289
+> 最近更新：2027-01-01 / R290
 
 ## 测试环境
 
@@ -28,6 +28,7 @@
 | R267 | R266 真机关低电量模式复测：`PatchAll seq=339 ok=330`、`Chainloader startup complete`、283/4096 次坏跳转重定向、`ArgumentException` 消失；暴露 `UnityAction`2.op_Addition` 的 null `this` NRE 与 PC 落 UDF 数据页崩溃 |
 | R268 | R267 真机复测暴露 Cecil IL 回归：`brtrue -> orig` 跳过 R266 前缀，`TryCast[Object]` `ArgumentException` 重现并触发 4096/4096 坏跳转连锁；已修注入顺序与最终 IL 栈校验 |
 | R269 | R268 真机 `BUILD=eb68073b3ba4`：`Error loading [NebulaLoader]` 彻底消失、`mono_runtime_invoke` 无托管异常、`PatchAll seq=339 ok=330`、`Chainloader startup complete`、`sceneLoaded` 触发 NOS 加载协程；同一 AOT `bl` 以 +0x790 步长扫过 1MB 匿名数据区 565/4096 次后 PC 落指针数据页漏网 UNKNOWN，已加 `(LR,target)` 重复确认，待复测 |
+| R290 | 堆栈定死 `CreateObject` NRE 源自 `GameObject::get_transform()` 返回 null；`UnityEngine.CoreModule.dll` 加按名重解析兜底 + 指针打点（正常路径零改变） |
 | R289 | 异常链补 `Exception.StackTrace` + `Exception.ToString()`，定位 NOS 加载协程第一帧 `NullReferenceException` 真实堆栈（0 行为改变） |\n| R288 | Unity 未驱动注入类型协程时启用主线程 120Hz 等价逐帧泵 `NebulaPump()`（Unity 接管自退、零跳过零伪造） |\n| R287 | R285 误伤合法 JIT W^X 窗口导致 hits=1024/2048 活锁卡死 MoveNext；改为先等 PC 页恢复 R-X 原地重跑 + 8 次活锁熔断（零跳过零伪造） |\n| R286 | R285 崩溃已修、`IME ctor` 首次出现但 `MoveNext` 0 次；心跳只读 `_displayLink.timestamp`，连续 3 轮停滞才调官方 `createDisplayLink` 恢复原生帧驱动（不改不替换 UnityFramework） |\n| R285 | 坏跳转总入口 `pc_noexec270` 改判当前 `protection`（修 R284 `prot=0x3 max=0x7` 漏网导致 SIGBUS 崩），等价重定向到原 AOT 目标、零跳过零伪造 |
 | R284 | 修 R283 诊断插桩非法 IL（`Console.WriteLine` 后多余 `pop` 弹空栈→`WrapToIl2Cpp` 抛 `InvalidProgramException`），加 IL 栈深校验；镜像符号化改选最近基址（0 行为改变） |
 | R283 | 撤掉已证无效的反复 Unity 恢复通知，只留只读心跳；托管侧插 `[R283-M]` 协程驱动打点，宿主快照 dyld 镜像表符号化 t0 fp 链，定位黑屏根因（0 行为改变） |

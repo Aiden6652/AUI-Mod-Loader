@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.md) · [한국어](STATUS.ko.md)
 
-> Last updated: 2027-01-01 / R289
+> Last updated: 2027-01-01 / R290
 
 ## Test environment
 
@@ -28,6 +28,7 @@
 | R267 | On-device retest (Low Power Mode off): `PatchAll seq=339 ok=330`, `Chainloader startup complete`, 283/4096 bad-branch redirects, `ArgumentException` gone; exposed null-`this` NRE in `UnityAction`2.op_Addition` and PC-on-UDF data-page crash |
 | R268 | R267 on-device retest exposed a Cecil IL regression: `brtrue -> orig` skipped the R266 prefix, restoring `TryCast[Object]` `ArgumentException` and a 4096/4096 bad-branch cascade; injection order and final-IL stack verification fixed |
 | R269 | R268 on-device `BUILD=eb68073b3ba4`: `Error loading [NebulaLoader]` gone, `mono_runtime_invoke` with no managed exception, `PatchAll seq=339 ok=330`, `Chainloader startup complete`, `sceneLoaded` launched the NOS coroutine; the same AOT `bl` swept a 1 MB anonymous data region in exact +0x790 steps 565/4096 times before PC landed on pointer data and leaked to UNKNOWN; added `(LR,target)` confirmation, pending retest |
+| R290 | Stack pins `CreateObject` NRE to `GameObject::get_transform()` returning null; add by-name re-resolution fallback + pointer logging in `UnityEngine.CoreModule.dll` (normal path unchanged) |
 | R289 | Exception chain now prints `Exception.StackTrace` + `Exception.ToString()` to pinpoint the frame-one `NullReferenceException` in the NOS loading coroutine (zero behavior change) |\n| R288 | Adds main-thread 120Hz equivalent per-frame `NebulaPump()` when Unity does not drive injected coroutines (self-exits on Unity takeover, zero skips/forgery) |\n| R287 | R285 misclassifies legal JIT W^X windows causing hits=1024/2048 livelock stalling MoveNext; now waits for PC page R-X and re-executes in place + 8-hit breaker (zero skips/forgery) |\n| R286 | R285 crash fixed and `IME ctor` first appears but `MoveNext` stays 0; heartbeat reads `_displayLink.timestamp` and calls official `createDisplayLink` only after 3 consecutive stalls (no UnityFramework modification/replacement) |\n| R285 | Bad-branch gate `pc_noexec270` now checks current `protection` (fixes R284 `prot=0x3 max=0x7` SIGBUS miss), redirecting to the original AOT target with zero skips/forgery |
 | R284 | Fixes R283 illegal instrumentation IL (extra `pop` after void `Console.WriteLine` -> `InvalidProgramException` in `WrapToIl2Cpp`), adds IL stack verifier, and switches image symbolization to nearest base (zero behavior change) |
 | R283 | Removes ineffective repeated Unity resume notifications, keeps read-only heartbeat; adds `[R283-M]` coroutine-driver probes and dyld image snapshot for t0 fp-chain symbolization to pinpoint the black screen (zero behavior change) |

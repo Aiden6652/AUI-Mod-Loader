@@ -1193,6 +1193,29 @@ else
   echo "   [R266] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R290] R289 真机完整堆栈定死 CoLoadNebula 首帧 NRE 在
+#   Nebula.Utilities.UnityHelper.CreateObject -> IL_0018 Transform::SetParent，
+#   唯一可能 = UnityEngine.GameObject::get_transform() 返回 null（interop 内
+#   il2cpp_runtime_invoke 返回 0、RaiseExceptionIfNecessary(0) 不抛）。
+#   真修：在 prebuilt-interop/UnityEngine.CoreModule.dll 的 GameObject::.ctor(string)
+#   与 ::get_transform() 加栈中立按名重解析兜底 + 指针打点（正常路径零改变，幂等，IL 栈自检）。
+if command -v dotnet >/dev/null 2>&1 && \
+   [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
+   [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
+  D290_PROJ="$ROOT/../../tools/patch_r290/patch_r290.csproj"
+  if [ -f "$D290_PROJ" ]; then
+    echo "   [R290] GameObject 原生桥按名重解析兜底 + [R290] 指针打点（幂等）..."
+    dotnet run --project "$D290_PROJ" -c Release -- \
+      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
+      "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" || \
+      { echo "   [R290] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
+  else
+    echo "   [R290] ✗ 找不到 $D290_PROJ，拒绝产出" >&2; exit 1
+  fi
+else
+  echo "   [R290] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
+fi
+
 # [R284] 纯诊断插桩（0 行为改变）：给 BepInEx.Unity.IL2CPP.dll 的
 #   CollectionExtensions::WrapToIl2Cpp(IEnumerator) / Il2CppManagedEnumerator::.ctor /
 #   ::MoveNext 入口与 RET=1/0 加栈中立 Console.WriteLine 打点。
