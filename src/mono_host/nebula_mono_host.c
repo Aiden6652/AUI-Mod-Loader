@@ -850,11 +850,28 @@ static void neb_r278_t0_pulse(int round)
 static void *neb_r275_hang_sample(void *arg)
 {
     (void)arg;
+    /* [R303] 加载提速：R277/R278 全线程 fp 回溯 + t0 125x8ms 脉冲每 0.5s 调一次
+       task_threads 暂停全部线程、读全部线程寄存器并刷数千行日志，仅在诊断卡死时需要。
+       默认轻量模式只每 2s 打一行 alive；NEBULA_DIAG_PROFILE=1 恢复全量诊断。 */
+    const char *_r303_diag = getenv("NEBULA_DIAG_PROFILE");
+    int r303_full_diag = (_r303_diag && !strcmp(_r303_diag, "1")) ? 1 : 0;
+    hlog("[host][R303] 诊断采样模式=%s（NEBULA_DIAG_PROFILE=1 开全量 R277/R278 脉冲）",
+         r303_full_diag ? "全量" : "轻量");
     neb_r283_snapshot_images();   /* [R283] 一次性 dyld 快照，之后纯查表 */
     for (;;) {
         if (!g_r274_restored) { usleep(500000); continue; }
         int round = (int)++g_r275_round;
         if (g_logfp) {
+            if (!r303_full_diag) {
+                if (round % 4 == 1) {
+                    uintptr_t tg = g_r275_target;
+                    fprintf(g_logfp, "[R276] 轻量心跳 round=%d target=0x%lx\n",
+                            round, (unsigned long)tg);
+                    fflush(g_logfp);
+                }
+                usleep(1000000);
+                continue;
+            }
             neb_r278_t0_pulse(round);
             uintptr_t tg = g_r275_target;
             fprintf(g_logfp,

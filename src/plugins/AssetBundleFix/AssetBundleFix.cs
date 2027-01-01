@@ -1,4 +1,5 @@
 // [R302] 内置 AssetBundle 平台标记加载期转换器（IceInEx AssetBundle Platform Fix）
+// [R303] 加转换结果磁盘/内存缓存，热启动跳过 LZMA 全量解压与重打包
 //
 // 背景（R301 真机）：
 //   R301 恢复 UnityEngine.Object cctor 后加载器链已通、NOS 加载动画已播，
@@ -13,8 +14,11 @@
 //   在 BepInEx 插件层用 HarmonyX Prefix 拦 AssetBundle.LoadFromMemory /
 //   LoadFromMemory_Internal，若 UnityFS 内 SerializedFile platform 为 Windows(5)，
 //   加载期转换字节流（详见 UnityFSConverter.cs），再交给原方法继续原加载链。
+//   R303：按输入首尾指纹缓存转换结果到 BepInEx/cache/，命中直接读盘，
+//         连 188MB 的 src.AsSpan().ToArray() 输入拷贝都省掉。
 //   非 UnityFS / 非 platform=5 / 任何异常 → 原样透传，零副作用。
 using System;
+using System.Diagnostics;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
@@ -24,7 +28,7 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace IceInEx
 {
-    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.0.0")]
+    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.1.0")]
     public class AssetBundleFixPlugin : BasePlugin
     {
         internal static ManualLogSource L;
@@ -57,7 +61,7 @@ namespace IceInEx
                         LogMsg("[R302] patched " + m);
                     }
                 }
-                LogMsg("[R302] ready, patched=" + count);
+                LogMsg("[R302/R303] ready, patched=" + count + ", cache=" + (Paths.CachePath ?? "(null)"));
             }
             catch (Exception e)
             {
@@ -80,18 +84,35 @@ namespace IceInEx
             {
                 if (__args == null || __args.Length < 1) return;
                 var src = __args[0] as Il2CppStructArray<byte>;
-                if (src == null) return;
+                if (src == null || src.Length < 80) return;
+
+                // [R303] 先查缓存：只读首尾各 4KiB 算指纹，不复制 188MB 输入
+                string key = BundleCache.KeyOf(src);
+                byte[] result = BundleCache.TryLoad(key);
+                if (result != null)
+                {
+                    var sw = Stopwatch.StartNew();
+                    __args[0] = new Il2CppStructArray<byte>(result);
+                    AssetBundleFixPlugin.LogMsg("[R303] 缓存命中 " + key + "，" +
+                        result.Length + " bytes，包装 " + sw.ElapsedMilliseconds + "ms（跳过 LZMA 解压）");
+                    return;
+                }
+
+                // 未命中：走 R302 原转换链，结果落盘供下次启动命中
+                var swAll = Stopwatch.StartNew();
                 byte[] raw = src.AsSpan().ToArray();
                 byte[] converted = UnityFSConverter.Convert(raw);
                 if (converted != null)
                 {
+                    BundleCache.Save(key, converted);
                     __args[0] = new Il2CppStructArray<byte>(converted);
-                    AssetBundleFixPlugin.LogMsg("[R302] 输入已替换 " + raw.Length + " -> " + converted.Length + " bytes");
+                    AssetBundleFixPlugin.LogMsg("[R303] 冷启动转换 " + swAll.ElapsedMilliseconds +
+                        "ms（含写缓存），输入已替换 " + raw.Length + " -> " + converted.Length + " bytes");
                 }
             }
             catch (Exception e)
             {
-                AssetBundleFixPlugin.LogMsg("[R302] prefix 异常，原样透传: " + e);
+                AssetBundleFixPlugin.LogMsg("[R302/R303] prefix 异常，原样透传: " + e);
             }
         }
     }

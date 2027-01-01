@@ -1169,7 +1169,10 @@ new = ("mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)\n"
        +T+T+"MonoImage *_ci = m_class_get_image (klass);\n"
        +T+T+"const char *_img = _ci ? _ci->name : \"?\";\n"
        +T+T+"int _skip = _img && (!strcmp (_img, \"System.Private.CoreLib.dll\") || !strcmp (_img, \"mscorlib.dll\"));\n"
-       +T+T+"if (!_skip) {\n"
+       # [R303] 加载提速：cctor-init 每次 fprintf+fflush 落盘，真机一次启动 13017 行/4MB。
+       #   加载链已通，默认静音；定位新问题时设 NEBULA_CCTOR_LOG=1 一键恢复全量。
+       +T+T+'static int _r303_clog = -1; if (_r303_clog < 0) { const char *_e = getenv ("NEBULA_CCTOR_LOG"); _r303_clog = (_e && !strcmp (_e, "1")) ? 1 : 0; }\n'
+       +T+T+"if (!_skip && _r303_clog) {\n"
        +T+T+T+'fprintf (stderr, "[Nebula][cctor-init] image=%s class=%s.%s\\n", _img, m_class_get_name_space (klass) ? m_class_get_name_space (klass) : "", m_class_get_name (klass) ? m_class_get_name (klass) : "?"); fflush (stderr);\n'
        +T+T+"}\n"
        +T+"}\n"
