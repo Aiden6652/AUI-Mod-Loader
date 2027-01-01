@@ -6551,6 +6551,16 @@ static void *boot_thread_impl(void *arg) {
              " 无更好候选保持原样不引入退化。首次遇 op_Inequality/op_Equality/\n"
              " get_transform 打 [R298] 真值(mp0/mp0ok/mp8/byname/fmp0)，nebula_diag_m\n"
              " 同步打印 +0/+8。零跳过零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
+        hlog("[host][R299] ===== 根因真修：R197 SKIP UnityEngine.Object cctor 致 NativeMethodInfoPtr_* 全 0 =====\n"
+             " 真机日志 5895-5896：[R197] SKIP bad-chain cctor UnityEngine.Object\n"
+             " (放行会 R195 活锁) -> Il2CppClassPointerStore<UnityEngine.Object>.NativeClassPtr=0\n"
+             " 且 UnityEngine.Object 全部 NativeMethodInfoPtr_*=0；CreateObject 的\n"
+             " Object.op_Inequality 取到 0 -> il2cpp_runtime_invoke(0) -> unbox(0) NRE。\n"
+             " R295 兜底依赖 NativeClassPtr(也是 0)故 0 次触发；R295/R297 宿主重绑定\n"
+             " 在 method==0 入口即返回，[R295] il2cpp 符号 0 次即铁证。\n"
+             " R299：不重启坏链 cctor，复用 R230 已验证 GetNativeClassPointer(Type)\n"
+             " 直取链，对 UnityEngine.Object 全部 66 处 NativeMethodInfoPtr_* 读取点\n"
+             " 惰性按名解析回填并打 [R299]。零跳过零伪造、不改 UnityFramework、PC 一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"

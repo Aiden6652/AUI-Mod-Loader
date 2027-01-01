@@ -1155,6 +1155,21 @@ else
   echo "   [R294] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
 
+# [R299] 修 R197 SKIP UnityEngine.Object cctor 致 NativeMethodInfoPtr_* 恒 0。
+#   复用 R230 已真机验证的 GetNativeClassPointer(Type) 直取链（遍历 ourImagesMap +
+#   il2cpp_class_from_name，不依赖 cctor、不触发 R195 活锁），在 UnityEngine.Object
+#   每个 NativeMethodInfoPtr_* 读取点前惰性按名解析并回填 NativeClassPtr。
+if command -v dotnet >/dev/null 2>&1 && \
+   [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
+   [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
+  D299_PROJ="$ROOT/../../tools/patch_r299/patch_r299.csproj"
+  run_patch "R299" "$D299_PROJ" "   [R299] UnityEngine.Object cctor 被跳过：惰性按名补齐 NativeMethodInfoPtr_*（幂等）..." \
+    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
+    "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
+else
+  echo "   [R299] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
+fi
+
 # [R284] 纯诊断插桩（0 行为改变）：给 BepInEx.Unity.IL2CPP.dll 的
 #   CollectionExtensions::WrapToIl2Cpp(IEnumerator) / Il2CppManagedEnumerator::.ctor /
 #   ::MoveNext 入口与 RET=1/0 加栈中立 Console.WriteLine 打点。
