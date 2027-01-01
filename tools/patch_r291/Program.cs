@@ -15,6 +15,7 @@ using Mono.Cecil.Cil;
 class Program
 {
     const string TAG = "[R294]";
+    const string TAG295 = "[R295]";
     static MethodReference diagP, diagM, resolveIcall, getPointer, methodReadable, objGetClass, classGetMethodByName;
     static TypeReference tIntPtr;
 
@@ -22,6 +23,12 @@ class Program
     {
         return m.HasBody && m.Body.Instructions.Any(i =>
             i.OpCode == OpCodes.Ldstr && i.Operand is string s && s.StartsWith(TAG + " "));
+    }
+
+    static bool Already295(MethodDefinition m)
+    {
+        return m.HasBody && m.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Ldstr && i.Operand is string s && s.StartsWith(TAG295 + " "));
     }
 
     static void VerifyStack(MethodBody body)
@@ -53,7 +60,7 @@ class Program
                 case Code.Ldloc_2: case Code.Ldloc_3: case Code.Ldsfld:
                 case Code.Ldloca: case Code.Ldloca_S: case Code.Ldtoken: push = 1; break;
                 case Code.Dup: push = 1; break;
-                case Code.Box: case Code.Ldind_Ref: case Code.Ldind_I: case Code.Ldind_I4:
+                case Code.Box: case Code.Ldobj: case Code.Ldind_Ref: case Code.Ldind_I: case Code.Ldind_I4:
                 case Code.Conv_U: case Code.Localloc: case Code.Conv_U8: case Code.Conv_I:
                     pop = 1; push = 1; break;
                 case Code.Sizeof: push = 1; break;
@@ -329,9 +336,72 @@ class Program
         }
         else Console.WriteLine(TAG + " get_transform 已插过（幂等）");
 
+        // ---- [R295] UnityEngine.Object::op_Inequality / op_Equality 静态运算符按名重解析兜底 ----
+        // R294c 真机把 CreateObject NRE 从 Transform.SetParent 推进到
+        // UnityEngine.Object.op_Inequality(Object,Object)（il2cpp_runtime_invoke 返回 0 后
+        // il2cpp_object_unbox(0) 解引用 NRE）。静态方法无实例 pointer 可取，改用
+        // Il2CppClassPointerStore<UnityEngine.Object>.NativeClassPtr 真类指针按名重解析，
+        // 正常路径零改变，与 PC 语义一致。
+        var objType = core.GetTypes().FirstOrDefault(t => t.FullName == "UnityEngine.Object");
+        var storeDef = runtime.GetTypes().FirstOrDefault(t => t.FullName == "Il2CppInterop.Runtime.Il2CppClassPointerStore`1");
+        if (objType != null && storeDef != null)
+        {
+            var storeInst = new GenericInstanceType(core.ImportReference(storeDef));
+            storeInst.GenericArguments.Add(objType);
+            var nativeClassField = new FieldReference("NativeClassPtr", tIntPtr, storeInst);
+            foreach (var opName in new[] { "op_Inequality", "op_Equality" })
+            {
+                var op = objType.Methods.FirstOrDefault(m => m.Name == opName && m.Parameters.Count == 2 &&
+                    m.Parameters[0].ParameterType.FullName == "UnityEngine.Object" &&
+                    m.Parameters[1].ParameterType.FullName == "UnityEngine.Object" && m.HasBody);
+                if (op == null) { Console.WriteLine(TAG295 + " 未找到 UnityEngine.Object::" + opName); continue; }
+                if (Already295(op)) { Console.WriteLine(TAG295 + " " + opName + " 已插过（幂等）"); continue; }
+                var fld = op.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ldsfld &&
+                    i.Operand is FieldReference fr && fr.DeclaringType.FullName == "UnityEngine.Object" &&
+                    fr.Name.StartsWith("NativeMethodInfoPtr_" + opName));
+                if (fld == null) { Console.WriteLine(TAG295 + " 未找到 " + opName + " 的 NativeMethodInfoPtr 字段"); continue; }
+                var il = op.Body.GetILProcessor();
+                var vFix = new VariableDefinition(tIntPtr);
+                var vCls = new VariableDefinition(tIntPtr);
+                op.Body.Variables.Add(vFix);
+                op.Body.Variables.Add(vCls);
+                var keep = il.Create(OpCodes.Nop);
+                InsertBefore(il, fld,
+                    il.Create(OpCodes.Ldsfld, (FieldReference)fld.Operand),
+                    il.Create(OpCodes.Call, methodReadable),
+                    il.Create(OpCodes.Brtrue, keep),
+                    il.Create(OpCodes.Ldsfld, nativeClassField),
+                    il.Create(OpCodes.Stloc, vCls),
+                    il.Create(OpCodes.Ldloc, vCls),
+                    il.Create(OpCodes.Brfalse, keep),
+                    il.Create(OpCodes.Ldloc, vCls),
+                    il.Create(OpCodes.Ldstr, opName),
+                    il.Create(OpCodes.Ldc_I4_2),
+                    il.Create(OpCodes.Call, classGetMethodByName),
+                    il.Create(OpCodes.Stloc, vFix),
+                    il.Create(OpCodes.Ldstr, TAG295 + " " + opName + " baked"),
+                    il.Create(OpCodes.Ldloc, vFix),
+                    il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Conv_I),
+                    il.Create(OpCodes.Call, diagM),
+                    il.Create(OpCodes.Ldsfld, (FieldReference)fld.Operand),
+                    il.Create(OpCodes.Call, methodReadable),
+                    il.Create(OpCodes.Brtrue, keep),
+                    il.Create(OpCodes.Ldloc, vFix),
+                    il.Create(OpCodes.Stsfld, (FieldReference)fld.Operand),
+                    keep);
+                Console.WriteLine(TAG295 + " + UnityEngine.Object::" + opName + " 按名重解析兜底");
+            }
+        }
+
+        int checkedMethods = 2;
         VerifyStack(ctor.Body);
         VerifyStack(getTr.Body);
-        Console.WriteLine(TAG + " √ IL 栈校验通过（2 方法，0 下溢、ret 栈深正确）");
+        if (objType != null) foreach (var opName in new[] { "op_Inequality", "op_Equality" }) {
+            var op = objType.Methods.FirstOrDefault(m => m.Name == opName && m.Parameters.Count == 2 && m.HasBody);
+            if (op != null && Already295(op)) { VerifyStack(op.Body); checkedMethods++; }
+        }
+        Console.WriteLine(TAG + " √ IL 栈校验通过（" + checkedMethods + " 方法，0 下溢、ret 栈深正确）");
 
         string tmpPath = corePath + ".r291tmp";
         core.Write(tmpPath); core.Dispose(); runtime.Dispose();

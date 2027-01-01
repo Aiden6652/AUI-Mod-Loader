@@ -5109,6 +5109,58 @@ int nebula_method_readable(const void *method)
     return out == 16;
 }
 
+/* [R295] 通用 MethodInfo 重绑定（R245 家族系统性真修）。
+   历史真机证据：iOS 上部分 Unity native 方法的 baked MethodInfo* 非 0 且页可读，
+   但 methodPointer(@+8)==0 未绑定 → il2cpp_runtime_invoke 返回 0 → 调用方
+   il2cpp_object_unbox(0)/ldobj 抛 NullReferenceException（R290/R292/R293/R294c
+   一路从 Transform.SetParent 推进到 UnityEngine.Object.op_Inequality 均此根因族）。
+   正常路径（methodPointer 非 0）零开销原样返回，语义与 PC 完全一致；
+   仅在未绑定的异常路径用 IL2CPP 官方导出按名重解析已绑定 MethodInfo*，
+   不跳过功能、不伪造返回值、不改不替换 UnityFramework。 */
+__attribute__((visibility("default")))
+const void *nebula_method_resolve(const void *method)
+{
+    if (!method) return NULL;
+    if (!nebula_method_readable(method)) return NULL;
+    const void *mp = *(const void * const *)((const char *)method + 8);
+    if (mp) return method;                       /* 正常路径：与 PC 完全一致 */
+
+    typedef const char *(*fn_get_name)(const void *);
+    typedef const void *(*fn_get_decl)(const void *);
+    typedef int (*fn_get_argc)(const void *);
+    typedef const void *(*fn_by_name)(const void *, const char *, int);
+    static fn_get_name p_name = NULL;
+    static fn_get_decl p_decl = NULL;
+    static fn_get_argc p_argc = NULL;
+    static fn_by_name p_byname = NULL;
+    static int resolved = 0;
+    if (!resolved) {
+        p_name   = (fn_get_name)dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
+        p_decl   = (fn_get_decl)dlsym(RTLD_DEFAULT, "il2cpp_method_get_declaring_type");
+        p_argc   = (fn_get_argc)dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
+        p_byname = (fn_by_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+        resolved = 1;
+        hlog("[R295] il2cpp 符号: get_name=%p get_decl=%p get_argc=%p by_name=%p",
+             (void *)p_name, (void *)p_decl, (void *)p_argc, (void *)p_byname);
+    }
+    if (!p_name || !p_decl || !p_argc || !p_byname) return NULL;
+    const char *name = p_name(method);
+    const void *klass = p_decl(method);
+    int argc = p_argc(method);
+    if (!name || !klass || argc < 0) return NULL;
+    const void *fix = p_byname(klass, name, argc);
+    if (fix && fix != method && nebula_method_readable(fix)) {
+        const void *fmp = *(const void * const *)((const char *)fix + 8);
+        if (fmp) {
+            hlog("[R295] rebind %s argc=%d klass=%p: %p(mp=0) -> %p(mp=%p)",
+                 name, argc, klass, method, fix, fmp);
+            return fix;
+        }
+    }
+    hlog("[R295] rebind 失败 %s argc=%d orig=%p fix=%p", name, argc, method, fix);
+    return NULL;
+}
+
 /* [R291] 宿主侧可靠指针/方法诊断：走 hlog 直接落 nebula_host.txt。
    R290 真机证明 Console.WriteLine(string,object) 在本 iOS Mono 上把 boxed IntPtr
    格式化成空串（打点行只剩 "ptr="），故诊断改由宿主导出函数完成。
@@ -6447,6 +6499,18 @@ static void *boot_thread_impl(void *arg) {
              " 重解析并回写静态字段，再走原 il2cpp_runtime_invoke（与 PC 一致）；\n"
              " nebula_diag_m 增加页 prot/max/share 打点。\n"
              " 不改 UnityFramework、不碰模组 IL、零降级、零跳过零伪造、与 PC 原生联机一致。\n");
+        hlog("[host][R295] ===== R294c 真机判据全通：NRE 推进到 Object.op_Inequality，通用 MethodInfo 重绑定 =====\n"
+             " R294c 真机 BUILD=2732157：ctor method=0x113649770 readable=1 mp=0x119160218、\n"
+             " get_transform method=0x113648e80 readable=1 mp=0x11915fa88，按名重解析一次未触发；\n"
+             " R125 遗留 vm_region_64(a==page) 误判已证为 baked 非 0 却 invoke=0 的根因。\n"
+             " CreateObject 越过 get_transform/SetParent，NRE 推进到 UnityEngine.Object.op_Inequality\n"
+             " (il2cpp_runtime_invoke 返回 0 后 il2cpp_object_unbox(0) 解引用)，同属 R245 家族。\n"
+             " R295 两层真修：1) il2cpp_runtime_invoke wrapper 调宿主导出 nebula_method_resolve，\n"
+             " methodPointer==0 时用 il2cpp_method_get_name/declaring_type/param_count +\n"
+             " il2cpp_class_get_method_from_name 按名重解析已绑定 MethodInfo* 替换；\n"
+             " 2) UnityEngine.Object::op_Inequality/op_Equality 的 baked 静态字段不可读时按\n"
+             " Il2CppClassPointerStore<UnityEngine.Object>.NativeClassPtr 按名重解析回写。\n"
+             " 正常路径零语义变化、零跳过零伪造、不改不替换 UnityFramework、与 PC 原生联机一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"
