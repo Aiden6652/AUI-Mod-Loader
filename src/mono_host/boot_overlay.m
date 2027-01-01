@@ -33,12 +33,14 @@
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <dispatch/dispatch.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/time.h>
 #include <dlfcn.h>
+#include <stdbool.h>
 
 /* —— 全局状态（同一 dylib 内，宿主 .c 侧 extern 引用） —— */
 static UIView  *g_boot_label = nil;
@@ -57,7 +59,7 @@ static int    g_boot_min_ms   = 5000;        /* [R73] 强制最短展示时长 5
    t0(Unity 主线程) 95% 时间停在同一 mach_msg2_trap(pc=0x1f28cdce4, lr=0x1f28d139c)，
    unique_pc 仅 2~12 且全为单次零散唤醒 → Unity 主循环彻底停帧（非 NOS 协程慢、非尺寸出屏）。
    停帧恰好紧接 boot_do_hide()：它会 boot_stop_keepalive() 停掉唯一的 100ms 主队列周期源。
-   [R281] 在 R279 心跳 + vsync 探针基础上直接加条件自动修：
+   [R282] 在 R279 心跳 + vsync 探针基础上直接加条件自动修：
      if (vsync 连续 2 轮未到主线程)  -> case=1：重建 CADisplayLink(Common+Default)、
         idleTimerDisabled=YES、setNeedsLayout、UnityPause(0)、DidBecomeActive 通知；
      else (vsync 正常到达)          -> case=2：UnityPause(0)、
@@ -153,6 +155,56 @@ static void r281_fix_unity_display_link(const char *case_name)
     }
 }
 
+/* [R282] 官方 Unity as a Library 运行时 API 真解 pause：
+   R281 实证 dlopen UnityFramework 成功但 dlsym(UnityPause)=NULL（C 符号被隐藏），
+   而镜像的 ObjC method list 明确含 -[UnityFramework pause:(bool)]（Unity 官方文档 API，
+   内部直接调 UnityPause）。只向运行时已有单例发消息，绝不修改/替换 UnityFramework 文件、
+   不依赖自写 BRK 或任何二进制补丁，品牌页实体与署名不动。 */
+static void r282_unityframework_resume(const char *case_name)
+{
+    @try {
+        Class ufCls = objc_getClass("UnityFramework");
+        if (!ufCls) { printf("[R282] %s: objc_getClass(UnityFramework)=Nil\n", case_name); return; }
+        id uf = ((id (*)(id, SEL))objc_msgSend)((id)ufCls, sel_registerName("getInstance"));
+        if (!uf) { printf("[R282] %s: [UnityFramework getInstance]=nil\n", case_name); return; }
+        printf("[R282] %s: UnityFramework 单例已获取 %p\n", case_name, (void*)uf);
+        SEL pauseSel = sel_registerName("pause:");
+        if ([uf respondsToSelector:pauseSel]) {
+            /* UnityFramework.h: - (void)pause:(bool)pause; 参数是 C++ bool(1字节)，非 BOOL */
+            void (*sendBool)(id, SEL, bool) = (void (*)(id, SEL, bool))objc_msgSend;
+            sendBool(uf, pauseSel, false);
+            printf("[R282] %s: [UnityFramework pause:false] 已调用（内部 UnityPause(0)）\n", case_name);
+        } else {
+            printf("[R282] %s: UnityFramework 不响应 pause:\n", case_name);
+        }
+        SEL acSel = sel_registerName("appController");
+        if ([uf respondsToSelector:acSel]) {
+            id ac = ((id (*)(id, SEL))objc_msgSend)(uf, acSel);
+            printf("[R282] %s: appController=%s\n", case_name,
+                   ac ? NSStringFromClass([ac class]).UTF8String : "nil");
+            if (ac) {
+                @try {
+                    id dl = [ac valueForKey:@"_displayLink"];
+                    BOOL paused = (dl && [dl respondsToSelector:@selector(isPaused)]) ? [dl isPaused] : NO;
+                    printf("[R282] %s: appController._displayLink=%s paused=%d\n", case_name,
+                           dl ? NSStringFromClass([dl class]).UTF8String : "nil", (int)paused);
+                    if (dl) {
+                        NSRunLoop *rl = [NSRunLoop mainRunLoop];
+                        [dl addToRunLoop:rl forMode:NSRunLoopCommonModes];
+                        [dl addToRunLoop:rl forMode:NSDefaultRunLoopMode];
+                        if (paused && [dl respondsToSelector:@selector(setPaused:)]) [dl setPaused:NO];
+                    }
+                } @catch (NSException *e) {
+                    printf("[R282] %s: appController KVC 异常: %s\n", case_name, [[e reason] UTF8String]);
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        printf("[R282] %s: 异常: %s\n", case_name, [[e reason] UTF8String]);
+    }
+    fflush(stdout);
+}
+
 static void r280_wake_unity(const char *case_name)
 {
     typedef void (*unity_pause_fn)(int);
@@ -165,6 +217,7 @@ static void r280_wake_unity(const char *case_name)
         unity_set_framerate_fn usf = (unity_set_framerate_fn)dlsym(h, "UnitySetFrameRate");
         if (usf) { usf(-1.0f, -1); printf("[R281] %s: UnitySetFrameRate(-1,-1) 已调用\n", case_name); }
     }
+    r282_unityframework_resume(case_name);
     r281_fix_unity_display_link(case_name);
     [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidBecomeActiveNotification
                                                         object:nil];
@@ -206,7 +259,7 @@ static void r279_report_keepalive(int ticks)
     int dl = g_r279_dl_ticks;
     int delta = dl - g_r280_last_dl;
     g_r280_last_dl = dl;
-    printf("[R281] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s "
+    printf("[R282] 心跳 ticks=%d dl_ticks=%d dl_delta=%d runloop_mode=%s "
            "boot_done=%d case1_fixes=%d case2_fixes=%d\n",
            ticks, dl, delta, mbuf, g_boot_done, g_r280_case1_fixes, g_r280_case2_fixes);
     fflush(stdout);
@@ -217,7 +270,7 @@ static void r279_report_keepalive(int ticks)
         g_r280_zero_rounds++;
         if (g_r280_zero_rounds >= 2) {
             g_r280_case1_fixes++;
-            printf("[R281] case=1: vsync 连续 %d 轮未到主线程，执行驱动恢复 #%d\n",
+            printf("[R282] case=1: vsync 连续 %d 轮未到主线程，执行驱动恢复 #%d\n",
                    g_r280_zero_rounds, g_r280_case1_fixes);
             r279_install_probe(1);
             [boot_find_window() setNeedsLayout];
@@ -230,7 +283,7 @@ static void r279_report_keepalive(int ticks)
         g_r280_zero_rounds = 0;
         if (g_r280_case2_fixes >= 6 && ticks % 300 != 0) return;
         g_r280_case2_fixes++;
-        printf("[R281] case=2: vsync 已到主线程(+%d/5s)，执行 Unity 帧回调恢复 #%d\n",
+        printf("[R282] case=2: vsync 已到主线程(+%d/5s)，执行 Unity 帧回调恢复 #%d\n",
                delta, g_r280_case2_fixes);
         r280_wake_unity("case=2");
     }
