@@ -1192,10 +1192,9 @@ new = ("mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)\n"
        +T+T+T+'   继续SKIP会使其 NativeClassPtr=0 -> Il2CppReferenceArray<Type>断言崩。放开执行设指针。 */\n'
        +T+T+T+"if (_r197_bad) {\n"
        +T+T+T+'fprintf (stderr, "[Nebula][R197] SKIP bad-chain cctor %s.%s\\n", _r197ns, _r197cn); fflush (stderr);\n'
-       # [R300] 跳过前由已编译 C 宿主一次性回填 UnityEngine.Object 全部
+       # [R300] 跳过前由本文件 self-contained C 回填 UnityEngine.Object 全部
        # NativeMethodInfoPtr_*，避免 R299 托管 IL 首次 JIT 触发 iOS W^X SIGBUS。
        +T+T+T+'if (!strcmp (_r197ns, "UnityEngine") && !strcmp (_r197cn, "Object")) {\n'
-       +T+T+T+T+"extern void nebula_r300_backfill_object (MonoClass *klass);\n"
        +T+T+T+T+"nebula_r300_backfill_object (klass);\n"
        +T+T+T+"}\n"
        +T+T+T+"vtable->initialized = TRUE;\n"
@@ -1204,8 +1203,178 @@ new = ("mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)\n"
        +T+T+"}\n"
        +T+"}\n")
 s = s.replace(old, new, 1)
+
+# [R300] self-contained C 回填：编进 libmonosgen 自身，不引用宿主 dylib 符号。
+# R197 SKIP UnityEngine.Object cctor 时直接回填全部 NativeMethodInfoPtr_*；
+# 避开 R299 托管 IL 首次 JIT 新代码页触发的 iOS W^X SIGBUS。
+if '#include <dlfcn.h>' not in s:
+    if '#include <config.h>' in s:
+        s = s.replace('#include <config.h>',
+                      '#include <config.h>\n#include <dlfcn.h>\n#include <mach/mach.h>\n#include <mach/mach_vm.h>', 1)
+    else:
+        s = '#include <dlfcn.h>\n#include <mach/mach.h>\n#include <mach/mach_vm.h>\n' + s
+_r300_fn = r'''
+/* [R300] R197 SKIP UnityEngine.Object cctor 后，在本编译单元内一次性回填
+   Mono 侧全部 NativeMethodInfoPtr_* 静态字段。零宿主符号依赖、零新 JIT 页、
+   不重启坏链 cctor、不动 UnityFramework。 */
+#define R300_LOG(...) do { fprintf (stderr, "[R300] " __VA_ARGS__); fflush (stderr); } while (0)
+static int r300_readable (const void *p)
+{
+    if (!p) return 0;
+    unsigned char probe[16];
+    mach_msg_type_number_t out = 0;
+    return vm_read_overwrite (mach_task_self (), (vm_address_t)(uintptr_t)p,
+                              sizeof (probe), (vm_address_t)probe, &out) == KERN_SUCCESS
+           && out == sizeof (probe);
+}
+static void nebula_r300_backfill_object (MonoClass *klass)
+{
+    static int done = 0;
+    if (done || !klass) return;
+    done = 1;
+
+    typedef const void *(*fn_domain_get) (void);
+    typedef void *(*fn_domain_get_assemblies) (const void *, int *);
+    typedef const void *(*fn_assembly_get_image) (const void *);
+    typedef const void *(*fn_class_from_name) (const void *, const char *, const char *);
+    typedef const void *(*fn_by_name) (const void *, const char *, int);
+    typedef const void *(*fn_get_methods) (const void *, void **);
+    typedef const char *(*fn_method_name) (const void *);
+    typedef int (*fn_method_argc) (const void *);
+    static fn_domain_get p_domain = NULL;
+    static fn_domain_get_assemblies p_assemblies = NULL;
+    static fn_assembly_get_image p_image = NULL;
+    static fn_class_from_name p_class = NULL;
+    static fn_by_name p_byname = NULL;
+    static fn_get_methods p_methods = NULL;
+    static fn_method_name p_mname = NULL;
+    static fn_method_argc p_margc = NULL;
+    static int ready = 0;
+    if (!ready) {
+        p_domain     = (fn_domain_get)dlsym (RTLD_DEFAULT, "il2cpp_domain_get");
+        p_assemblies = (fn_domain_get_assemblies)dlsym (RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+        p_image      = (fn_assembly_get_image)dlsym (RTLD_DEFAULT, "il2cpp_assembly_get_image");
+        p_class      = (fn_class_from_name)dlsym (RTLD_DEFAULT, "il2cpp_class_from_name");
+        p_byname     = (fn_by_name)dlsym (RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+        p_methods    = (fn_get_methods)dlsym (RTLD_DEFAULT, "il2cpp_class_get_methods");
+        p_mname      = (fn_method_name)dlsym (RTLD_DEFAULT, "il2cpp_method_get_name");
+        p_margc      = (fn_method_argc)dlsym (RTLD_DEFAULT, "il2cpp_method_get_param_count");
+        ready = 1;
+        R300_LOG ("il2cpp symbols domain=%p assemblies=%p image=%p class=%p byname=%p methods=%p mname=%p margc=%p\n",
+                  (void *)p_domain, (void *)p_assemblies, (void *)p_image,
+                  (void *)p_class, (void *)p_byname, (void *)p_methods,
+                  (void *)p_mname, (void *)p_margc);
+    }
+    if (!p_domain || !p_assemblies || !p_image || !p_class || !p_byname) {
+        R300_LOG ("symbol missing, backfill skipped\n");
+        return;
+    }
+    const void *domain = p_domain ();
+    int acount = 0;
+    void **assemblies = domain ? p_assemblies (domain, &acount) : NULL;
+    const void *nklass = NULL;
+    if (assemblies) {
+        for (int i = 0; i < acount && !nklass; i++) {
+            const void *img = assemblies[i] ? p_image (assemblies[i]) : NULL;
+            if (!img) continue;
+            const void *c = p_class (img, "UnityEngine", "Object");
+            if (c) {
+                const void *m = p_byname (c, "op_Inequality", 2);
+                if (m && r300_readable (m) && r300_readable (*(const void * const *)((const char *)m + 0)))
+                    nklass = c;
+            }
+        }
+    }
+    if (!nklass) {
+        R300_LOG ("native UnityEngine.Object not found (assemblies=%d)\n", acount);
+        return;
+    }
+    R300_LOG ("native UnityEngine.Object=%p assemblies=%d\n", nklass, acount);
+
+    struct r300_m { char name[96]; int argc; const void *info; };
+    static struct r300_m tbl[512];
+    int tcount = 0;
+    if (p_methods && p_mname && p_margc) {
+        void *miter = NULL;
+        const void *m;
+        while ((m = p_methods (nklass, &miter)) != NULL && tcount < 512) {
+            if (!r300_readable (m)) continue;
+            if (!r300_readable (*(const void * const *)((const char *)m + 0))) continue;
+            const char *nm = p_mname (m);
+            if (!nm || strlen (nm) >= sizeof (tbl[0].name)) continue;
+            strcpy (tbl[tcount].name, nm);
+            tbl[tcount].argc = p_margc (m);
+            tbl[tcount].info = m;
+            tcount++;
+        }
+    }
+    R300_LOG ("native bound method table tcount=%d\n", tcount);
+
+    static const char *const marks[] = {
+        "_Public_", "_Private_", "_Internal_", "_Protected_",
+        "_FamORAssem_", "_FamAndAssem_", "_Assembly_", "_Fam_", NULL
+    };
+    void *iter = NULL;
+    MonoClassField *field;
+    int total = 0, ok = 0, miss = 0;
+    while ((field = mono_class_get_fields (klass, &iter)) != NULL) {
+        const char *fn = mono_field_get_name (field);
+        if (!fn || strncmp (fn, "NativeMethodInfoPtr_", 20) != 0) continue;
+        total++;
+        const char *mn = fn + 20;
+        const char *end = NULL;
+        for (int k = 0; marks[k]; k++) {
+            const char *p = strstr (mn, marks[k]);
+            if (p && (!end || p < end)) end = p;
+        }
+        if (!end || end == mn || (size_t)(end - mn) >= 128) { miss++; continue; }
+        char mname[128];
+        size_t mlen = (size_t)(end - mn);
+        memcpy (mname, mn, mlen);
+        mname[mlen] = '\0';
+
+        int ov = -1;
+        {
+            const char *tail = strrchr (fn, '_');
+            if (tail && tail[1]) {
+                int allnum = 1;
+                for (const char *q = tail + 1; *q; q++)
+                    if (*q < '0' || *q > '9') { allnum = 0; break; }
+                if (allnum) ov = atoi (tail + 1);
+            }
+        }
+        const void *best = NULL;
+        if (ov >= 0 && tcount > 0) {
+            int seen = 0;
+            for (int i = 0; i < tcount && !best; i++) {
+                if (strcmp (tbl[i].name, mname) != 0) continue;
+                if (seen == ov) best = tbl[i].info;
+                seen++;
+            }
+        }
+        if (!best) {
+            for (int a = 0; a <= 8 && !best; a++) {
+                const void *f = p_byname (nklass, mname, a);
+                if (!f || !r300_readable (f)) continue;
+                if (r300_readable (*(const void * const *)((const char *)f + 0))) best = f;
+            }
+        }
+        if (best) {
+            mono_field_set_value (NULL, field, (void *)&best);
+            ok++;
+        } else {
+            miss++;
+            R300_LOG ("unresolved %s (method=%s ov=%d)\n", fn, mname, ov);
+        }
+    }
+    R300_LOG ("backfill UnityEngine.Object: fields=%d ok=%d miss=%d\n", total, ok, miss);
+}
+'''
+_anchor = "mono_runtime_class_init_full (MonoVTable *vtable, MonoError *error)"
+assert _anchor in s, "R300 anchor missing"
+s = s.replace(_anchor, _r300_fn + "\n" + _anchor, 1)
 open(p,'w',encoding='utf-8').write(s)
-print("    R115 patch applied: mono_runtime_class_init_full prints [Nebula][cctor-init] image+class + R197 bad-chain skip")
+print("    R115/R300 patch applied: cctor-init + R197 skip + self-contained R300 backfill")
 PY
 
 echo "=== [3.9b/5] R119: icall.c RunClassConstructor -> DEFER (确定性根治 cctor JIT SIGSEGV) ==="

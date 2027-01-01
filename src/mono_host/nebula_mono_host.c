@@ -5187,169 +5187,6 @@ const void *nebula_method_resolve(const void *method)
     return method;                               /* 无更好候选：保持原样，零退化 */
 }
 
-/* [R300] 根因真修：R197 SKIP UnityEngine.Object cctor 时，由【已编译的 C 宿主】
-   直接回填 Mono 侧该类的全部 NativeMethodInfoPtr_* 静态字段。
-   R299 方向正确但把回填写在托管 IL 里：首次执行需 Mono JIT 现编新代码页，
-   真机撞上 iOS W^X RW/X=0 页（R287 spin 5s 未恢复）未跑到回填即 SIGBUS。
-   R300 全程调用已编译的 C/Mono 元数据 API，零新 JIT 页、零新托管代码；
-   不重启坏链 cctor、不改 UnityFramework、不新增跳过、与 PC 加载链一致。 */
-extern MonoClassField *mono_class_get_fields(MonoClass *klass, void **iter);
-extern const char *mono_field_get_name(MonoClassField *field);
-extern void mono_field_set_value(MonoObject *obj, MonoClassField *field, void *value);
-
-__attribute__((visibility("default")))
-void nebula_r300_backfill_object(MonoClass *klass)
-{
-    static int s_r300_done = 0;
-    if (s_r300_done || !klass) return;
-    s_r300_done = 1;
-
-    typedef const void *(*fn_domain_get)(void);
-    typedef void *(*fn_domain_get_assemblies)(const void *, int *);
-    typedef const void *(*fn_assembly_get_image)(const void *);
-    typedef const void *(*fn_class_from_name)(const void *, const char *, const char *);
-    typedef const void *(*fn_by_name)(const void *, const char *, int);
-    typedef const void *(*fn_get_methods)(const void *, void **);
-    typedef const char *(*fn_method_name)(const void *);
-    typedef int (*fn_method_argc)(const void *);
-    static fn_domain_get p_domain = NULL;
-    static fn_domain_get_assemblies p_assemblies = NULL;
-    static fn_assembly_get_image p_image = NULL;
-    static fn_class_from_name p_class = NULL;
-    static fn_by_name p_byname = NULL;
-    static fn_get_methods p_methods = NULL;
-    static fn_method_name p_mname = NULL;
-    static fn_method_argc p_margc = NULL;
-    static int p_ready = 0;
-    if (!p_ready) {
-        p_domain     = (fn_domain_get)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-        p_assemblies = (fn_domain_get_assemblies)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
-        p_image      = (fn_assembly_get_image)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
-        p_class      = (fn_class_from_name)dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
-        p_byname     = (fn_by_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-        p_methods    = (fn_get_methods)dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
-        p_mname      = (fn_method_name)dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
-        p_margc      = (fn_method_argc)dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
-        p_ready = 1;
-        hlog("[R300] il2cpp 符号 domain=%p assemblies=%p image=%p class=%p byname=%p methods=%p mname=%p margc=%p\n",
-             (void *)p_domain, (void *)p_assemblies, (void *)p_image,
-             (void *)p_class, (void *)p_byname, (void *)p_methods,
-             (void *)p_mname, (void *)p_margc);
-    }
-    if (!p_domain || !p_assemblies || !p_image || !p_class || !p_byname) {
-        hlog("[R300] 符号缺失，跳过回填（保持原状）\n");
-        return;
-    }
-
-    const void *domain = p_domain();
-    int acount = 0;
-    void **assemblies = domain ? p_assemblies(domain, &acount) : NULL;
-    const void *nklass = NULL;
-    if (assemblies) {
-        for (int i = 0; i < acount && !nklass; i++) {
-            const void *img = assemblies[i] ? p_image(assemblies[i]) : NULL;
-            if (!img) continue;
-            const void *c = p_class(img, "UnityEngine", "Object");
-            if (c) {
-                /* 取首个真正带可用 op_Inequality 的 image，避开重复的占位 image */
-                const void *m = p_byname(c, "op_Inequality", 2);
-                if (m && nebula_method_readable(m) &&
-                    nebula_code_ok(*(const void * const *)((const char *)m + 0)))
-                    nklass = c;
-            }
-        }
-    }
-    if (!nklass) {
-        hlog("[R300] 未定位 native UnityEngine.Object (assemblies=%d)，跳过回填\n", acount);
-        return;
-    }
-    hlog("[R300] native UnityEngine.Object=0x%lx assemblies=%d\n",
-         (unsigned long)(uintptr_t)nklass, acount);
-
-    /* 建立 native UnityEngine.Object 已绑定方法表；同名按元数据顺序即
-       Il2CppInterop 生成器的重载序号 _0/_1/...，可精确消歧重载。 */
-    struct r300_m { char name[96]; int argc; const void *info; } tbl[512];
-    int tcount = 0;
-    if (p_methods && p_mname && p_margc) {
-        void *miter = NULL;
-        const void *m;
-        while ((m = p_methods(nklass, &miter)) != NULL && tcount < 512) {
-            if (!nebula_method_readable(m)) continue;
-            const void *mp0 = *(const void * const *)((const char *)m + 0);
-            if (!nebula_code_ok(mp0)) continue;
-            const char *nm = p_mname(m);
-            if (!nm || strlen(nm) >= sizeof(tbl[0].name)) continue;
-            strcpy(tbl[tcount].name, nm);
-            tbl[tcount].argc = p_margc(m);
-            tbl[tcount].info = m;
-            tcount++;
-        }
-    }
-    hlog("[R300] native 已绑定方法表 tcount=%d\n", tcount);
-
-    static const char *const marks[] = {
-        "_Public_", "_Private_", "_Internal_", "_Protected_",
-        "_FamORAssem_", "_FamAndAssem_", "_Assembly_", "_Fam_", NULL
-    };
-    void *iter = NULL;
-    MonoClassField *field;
-    int total = 0, ok = 0, miss = 0;
-    while ((field = mono_class_get_fields(klass, &iter)) != NULL) {
-        const char *fn = mono_field_get_name(field);
-        if (!fn || strncmp(fn, "NativeMethodInfoPtr_", 20) != 0) continue;
-        total++;
-        const char *mn = fn + 20;
-        const char *end = NULL;
-        for (int k = 0; marks[k]; k++) {
-            const char *p = strstr(mn, marks[k]);
-            if (p && (!end || p < end)) end = p;
-        }
-        if (!end || end == mn || (size_t)(end - mn) >= 128) { miss++; continue; }
-        char mname[128];
-        size_t mlen = (size_t)(end - mn);
-        memcpy(mname, mn, mlen);
-        mname[mlen] = '\0';
-
-        /* 字段名末尾 _<数字> 是 Il2CppInterop 重载序号 */
-        int ov = -1;
-        {
-            const char *tail = strrchr(fn, '_');
-            if (tail && tail[1]) {
-                int allnum = 1;
-                for (const char *q = tail + 1; *q; q++)
-                    if (*q < '0' || *q > '9') { allnum = 0; break; }
-                if (allnum) ov = atoi(tail + 1);
-            }
-        }
-        const void *best = NULL;
-        if (ov >= 0 && tcount > 0) {
-            int seen = 0;
-            for (int i = 0; i < tcount && !best; i++) {
-                if (strcmp(tbl[i].name, mname) != 0) continue;
-                if (seen == ov) best = tbl[i].info;
-                seen++;
-            }
-        }
-        /* 重载表未命中时按名扫参数个数 0..8 兜底 */
-        if (!best) {
-            for (int a = 0; a <= 8 && !best; a++) {
-                const void *f = p_byname(nklass, mname, a);
-                if (!f || !nebula_method_readable(f)) continue;
-                const void *mp0 = *(const void * const *)((const char *)f + 0);
-                if (nebula_code_ok(mp0)) best = f;
-            }
-        }
-        if (best) {
-            mono_field_set_value(NULL, field, (void *)&best);
-            ok++;
-        } else {
-            miss++;
-            hlog("[R300] 未解析 %s (方法=%s ov=%d)\n", fn, mname, ov);
-        }
-    }
-    hlog("[R300] backfill UnityEngine.Object: fields=%d ok=%d miss=%d\n", total, ok, miss);
-}
-
 /* [R291] 宿主侧可靠指针/方法诊断：走 hlog 直接落 nebula_host.txt。
    R290 真机证明 Console.WriteLine(string,object) 在本 iOS Mono 上把 boxed IntPtr
    格式化成空串（打点行只剩 "ptr="），故诊断改由宿主导出函数完成。
@@ -6724,14 +6561,15 @@ static void *boot_thread_impl(void *arg) {
              " R299：不重启坏链 cctor，复用 R230 已验证 GetNativeClassPointer(Type)\n"
              " 直取链，对 UnityEngine.Object 全部 66 处 NativeMethodInfoPtr_* 读取点\n"
              " 惰性按名解析回填并打 [R299]。零跳过零伪造、不改 UnityFramework、PC 一致。\n");
-        hlog("[host][R300] ===== R299 真机 SIGBUS 正修：回填搬进 C 宿主，零新 JIT 页 =====\n"
+        hlog("[host][R300] ===== R299 真机 SIGBUS 正修：回填搬进 Mono object.c，零新 JIT 页 =====\n"
              " R299 方向对（全量回填 NativeMethodInfoPtr_*），但写在托管 IL 里：首次执行\n"
              " 触发 Mono JIT 现编新代码页，真机 fault 0x154438000 prot=0x3(RW,X=0) max=0x7\n"
              " R287 spin 5s 未恢复、R272 未接住，[R299] 打点 0 次即未跑到回填。\n"
-             " R300 在 R197 SKIP UnityEngine.Object cctor 同一刻，由已编译 C 宿主直接\n"
-             " 枚举 Mono 侧 NativeMethodInfoPtr_* 字段，从字段名切出方法名，经 IL2CPP 官方\n"
-             " il2cpp_domain_get_assemblies + il2cpp_class_from_name + \n"
-             " il2cpp_class_get_method_from_name 按名解析并 mono_field_set_value 全量回填。\n"
+             " R300 在 R197 SKIP UnityEngine.Object cctor 同一刻，由 libmonosgen 内\n"
+             " self-contained C 代码（object.c）直接枚举 Mono 侧 NativeMethodInfoPtr_*\n"
+             " 字段，从字段名切出方法名，经 IL2CPP 官方 il2cpp_domain_get_assemblies +\n"
+             " il2cpp_class_from_name + il2cpp_class_get_method_from_name 按名解析并\n"
+             " mono_field_set_value 全量回填；不跨库引用宿主符号，零新 JIT 页。\n"
              " 全程 C/Mono 元数据 API，零新 JIT 页、零新托管代码、不重启坏链 cctor、\n"
              " 不动 UnityFramework、不新增跳过、与 PC 加载链一致。验收：[R300] fields= ok=\n"
              " 且 [R197] 后不再出 UnityEngine.Object.op_Inequality NRE、NOS 加载动画播放。\n");
