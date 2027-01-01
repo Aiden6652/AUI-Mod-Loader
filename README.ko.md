@@ -1,6 +1,6 @@
 # Ice star
 
-> **현재 버전: R281 (2027-01-01, 개발 중, 배포 후보 없음)**
+> **현재 버전: R282 (2027-01-01, 개발 중, 배포 후보 없음)**
 > iOS에서 단일 dylib를 주입해 AOT IL2CPP 게임에 BepInEx 6 관리형 체인과 HarmonyX 모드를 로드합니다.
 > IPA 수정 없음, 모드 DLL 수정 없음, PC 네이티브 멀티플레이 변경 없음.
 
@@ -30,6 +30,7 @@ Ice star는 탈옥하지 않은 iOS를 위한 BepInEx/IL2CPP 모드 로드 호�
 | R268 | R267 IL 회귀 수정: null `this` 가드의 `brtrue`가 R266 `NativeClassPtr` 폴백 프리픽스를 건너뛰어 `TryCast[Object]` `ArgumentException`이 재발; 프리픽스를 먼저 삽입하고 가드의 `brtrue`를 프리픽스 진입점으로 연결, 최종 IL 레이아웃에서 스택 검증 재실행 |
 | R269 | R268 실기기에서 관리자 계층 완전 통과(`Error loading [NebulaLoader]` 소멸); `(LR,target)` 잘못된 분기 쌍 반복 확인 추가로 4회 이후 PC 명령 바이트 의존 제거, 565회 후 포인터 데이터 페이지 낙착 누수 수정 |
 | R270 | fault 핸들러 최상단으로 잘못된 분기 총괄 처리 통합: `x16/x17 == PC`, PC 이상 신호 5종(전부 0 / `max`에 X 없음 / 미매핑 / UDF / 확정 쌍), LR·대상 이미지 제한 제거, 대상이 일시적 W^X 창일 때 spin 재확인; `(LR,target)` 2회 이상 확정, 64슬롯, 확정 쌍은 4096 상한 면제 |
+| R282 | R281에서 `dlopen UnityFramework`는 성공하나 `dlsym(UnityPause)=NULL`(C 심볼 숨김, case=2 미호출) 확인; 로컬 UnityFramework.bin에서 공식 ObjC 메서드 `-[UnityFramework pause:(bool)]` 실증; R282는 런타임 `+[UnityFramework getInstance]` 싱글턴에 `pause:false` 발송(내부 `UnityPause(0)`) 및 `appController._displayLink` KVC 검사·재부착; UnityFramework 수정·교체 없음, 자작 26 이상 BRK 미사용, 건너뜀·위조 0, PC와 완전 동일, 11인치 iPad 화면 크기 가설 배제 |
 | R281 | R280 실기기에서 vsync가 120Hz로 메인 스레드에 정상 도착(`dl_delta=600/5s`, `kCFRunLoopDefaultMode`, case=1 0회)하나 `UnityPause(0)` 호출 0회 → `dlsym(RTLD_DEFAULT)`로 UnityFramework 심볼을 못 찾아 case=2가 실제 복구되지 않음; Innersloth 애니메이션은 `LoadPatch.Prefix return false`가 `SplashManager`를 넘겨받기 전 원본으로 재생되고, 이후 `CoLoadNebula`가 첫 프레임에 `NebulaLogo`를 만들고 `Time.deltaTime`으로 페이드인하므로 메인 루프 정지=블랙스크린(화면 크기 아님). R281은 이미 로드된 `UnityFramework`를 `dlopen`한 뒤 `dlsym`으로 `UnityPause`/`UnitySetFrameRate`를 얻고, KVC로 `UnityAppController._displayLink`를 직접 검사·복구 + `applicationDidBecomeActive:` 직호출; 건너뜀·위조 0, PC와 완전 동일 |
 | R280 | R278에서 Unity 메인 스레드 318라운드 정지 확인 후 R279가 100ms 메인 큐 하트비트와 CADisplayLink vsync 프로브 추가; R280은 조건부 자동 복구 추가: **vsync가 2라운드 연속 도착하지 않으면(case=1)** → CADisplayLink(Common+Default) 재구성, `idleTimerDisabled=YES`, `setNeedsLayout`, 메인 runloop 웨이크; **그 외 vsync 정상 도착(case=2)** → `UnityPause(0)`, `UnitySetFrameRate(-1,-1)`, `UIApplicationDidBecomeActiveNotification` 발행으로 UnityAppController가 display link 재부착(첫 30초는 5초마다, 이후 30초 간격). 공식 네이티브 API만 사용, 건너뜀·위조 0, PC와 완전 동일, 브랜드 페이지·서명 유지 |
 | R278 | "iPad 화면 크기 때문에 NOS 로딩 애니메이션이 화면 밖으로 벗어난다"는 가설 배제: 로고는 월드 좌표 (0,0.2,-5)/(0,-0.28,-10)에 있고 Screen.width/height를 읽지 않음; R277 로그에서 CoLoadNebula 코루틴 기동 확인(WrapToIl2Cpp + Il2CppManagedEnumerator + NebulaLogo mirror-once 경고), 블랙스크린 원인은 알파 페이드인 정지 또는 PreloadManager 정체 의심. R278 동작 변경 0, 순수 mach로 매 라운드 125×8ms t0 PC/LR/x16 펄스统计 unique_pc/top5로 Unity 프레임 진행 여부 판별; 건너뜀·위조 0, PC와 완전 동일 |
