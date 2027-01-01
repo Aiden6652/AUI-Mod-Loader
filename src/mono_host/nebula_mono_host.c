@@ -6422,9 +6422,9 @@ static void *boot_thread_impl(void *arg) {
              " 与 ::get_transform() 用 il2cpp_resolve_icall 直取原生 icall 函数指针，非 0 即 calli\n"
              " 直接调原生实现（与 PC 语义等价、零跳过零伪造），为 0 则保留 R290 原路径；\n"
              " 诊断由宿主导出 nebula_diag_p / nebula_diag_m 走 hlog 直写（method/可读/methodPointer/obj）。\n"
-             " [R292] 修 R291 icall 成功分支 fall-through：icall 命中后直接 br 跳过原
- il2cpp_runtime_invoke/R290 重试段（否则 ctor 二次构造、get_transform 结果被 0 覆盖）。\n"
- " 不改 UnityFramework、不碰模组 IL、零降级、与 PC 原生联机一致。\n");
+             " [R292] 修 R291 icall 成功分支 fall-through：icall 命中后直接 br 跳过原\n"
+             " il2cpp_runtime_invoke/R290 重试段（否则 ctor 二次构造、get_transform 结果被 0 覆盖）。\n"
+             " 不改 UnityFramework、不碰模组 IL、零降级、与 PC 原生联机一致。\n");
         hlog("[host][R289] ===== 异常链补 StackTrace + Exception.ToString()，定位 CoLoadNebula 空引用 =====\n"
              " R288 真机 BUILD=92171523：120Hz NebulaPump 真起作用，[R283-M] MoveNext ENTER\n"
              " 首次打出，但第一帧即 System.NullReferenceException -> MoveNext RET=0 协程结束;\n"
