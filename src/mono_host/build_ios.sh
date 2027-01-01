@@ -10,6 +10,18 @@
 # 注意: macOS 自带 /bin/bash 是 3.2，没有 mapfile/readarray，所以用 while-read 建数组。
 set -euo pipefail
 
+# [R296] 统一补丁执行器：集中项目存在性检查、原样日志与 fail-fast，
+#   消除复制粘贴样板；外层前置条件、执行序与失败即停语义完全不变。
+run_patch() {
+  local tag="$1" proj="$2" msg="$3"; shift 3
+  if [ ! -f "$proj" ]; then
+    echo "   [$tag] ✗ 找不到 $proj，拒绝产出" >&2; return 1
+  fi
+  echo "   $msg"
+  dotnet run --project "$proj" -c Release -- "$@" || \
+    { echo "   [$tag] ✗ 补丁失败/IL 栈校验不过，拒绝产出会崩的包" >&2; return 1; }
+}
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MONO_PREFIX="${1:-$HOME/mono-installs}"
 OUT="${OUT:-$ROOT/out-ios}"
@@ -264,14 +276,8 @@ fi
 #   幂等、命中校验、原子写回（R78 截 0 字节教训）。必须在 R83 marshal 补丁之后、blob 生成前。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   IH_PROJ="$ROOT/../../tools/patch_injector_helpers/patch_injector_helpers.csproj"
-  if [ -f "$IH_PROJ" ]; then
-    echo "   [R116] 对 Il2CppInterop.Runtime.dll 应用模块名兼容补丁（幂等）..."
-    dotnet run --project "$IH_PROJ" -c Release -- \
-        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
-      { echo "   [R116] ✗ InjectorHelpers 补丁失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R116] ✗ 找不到 $IH_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R116" "$IH_PROJ" "   [R116] 对 Il2CppInterop.Runtime.dll 应用模块名兼容补丁（幂等）..." \
+    "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll
 else
   echo "   [R116] ⚠ 缺 dotnet 或 BEPINEX_CORE_DIR，跳过模块名补丁（第三方动态注入插件可能加载失败）" >&2
 fi
@@ -286,13 +292,8 @@ fi
 #   必须在 marshal 补丁之后、blob 生成之前执行；工具幂等；失败硬中止（无兜底 dll）。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   R95_PROJ="$ROOT/../../tools/patch_cecil_resolver/patch_cecil_resolver.csproj"
-  if [ -f "$R95_PROJ" ]; then
-    echo "   [R95c] 给 MonoMod.Utils.dll 注入 Cecil 搜索目录（幂等）..."
-    dotnet run --project "$R95_PROJ" -c Release -- "$BEPINEX_CORE_DIR"/MonoMod.Utils.dll || \
-      { echo "   [R95c] ✗ resolver 注入失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R95c] ✗ 找不到 $R95_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R95c" "$R95_PROJ" "   [R95c] 给 MonoMod.Utils.dll 注入 Cecil 搜索目录（幂等）..." \
+    "$BEPINEX_CORE_DIR"/MonoMod.Utils.dll
 else
   echo "   [R95c] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法注入 resolver，拒绝产出" >&2; exit 1
 fi
@@ -306,14 +307,8 @@ fi
 #   detour.Method=nebula_jit_alias(detour.Method)，写端走别名，幂等。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   A120_PROJ="$ROOT/../../tools/patch_alias_copy/patch_alias_copy.csproj"
-  if [ -f "$A120_PROJ" ]; then
-    echo "   [R120] 给 MonoMod.RuntimeDetour.dll 的 Copy/Apply 注入 RW 别名转换（幂等）..."
-    dotnet run --project "$A120_PROJ" -c Release -- \
-        "$BEPINEX_CORE_DIR"/MonoMod.RuntimeDetour.dll || \
-      { echo "   [R120] ✗ alias 补丁失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R120] ✗ 找不到 $A120_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R120" "$A120_PROJ" "   [R120] 给 MonoMod.RuntimeDetour.dll 的 Copy/Apply 注入 RW 别名转换（幂等）..." \
+    "$BEPINEX_CORE_DIR"/MonoMod.RuntimeDetour.dll
 else
   echo "   [R120] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法注入 alias 补丁，拒绝产出" >&2; exit 1
 fi
@@ -331,14 +326,8 @@ fi
 #   wrapper（设备 interop DLL 零改动）。只对 null 生效，跨 AU 版本/设备/iOS 一致。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   C122_PROJ="$ROOT/../../tools/patch_class_init_nullguard/patch_class_init_nullguard.csproj"
-  if [ -f "$C122_PROJ" ]; then
-    echo "   [R122] 给 Il2CppInterop.Runtime.dll 的 il2cpp_runtime_class_init 加 null 守卫（幂等）..."
-    dotnet run --project "$C122_PROJ" -c Release -- \
-        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
-      { echo "   [R122] ✗ null 守卫补丁失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R122] ✗ 找不到 $C122_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R122" "$C122_PROJ" "   [R122] 给 Il2CppInterop.Runtime.dll 的 il2cpp_runtime_class_init 加 null 守卫（幂等）..." \
+    "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll
 else
   echo "   [R122] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
@@ -360,14 +349,8 @@ fi
 #   跨 AU 版本/设备/iOS 一致。幂等、原子写回。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   D123_PROJ="$ROOT/../../tools/patch_invoke_nullguard/patch_invoke_nullguard.csproj"
-  if [ -f "$D123_PROJ" ]; then
-    echo "   [R123] 给 Il2CppInterop.Runtime.dll 的 il2cpp_runtime_invoke 加 null-method 守卫（幂等）..."
-    dotnet run --project "$D123_PROJ" -c Release -- \
-        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
-      { echo "   [R123] ✗ null-method 守卫补丁失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R123] ✗ 找不到 $D123_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R123" "$D123_PROJ" "   [R123] 给 Il2CppInterop.Runtime.dll 的 il2cpp_runtime_invoke 加 null-method 守卫（幂等）..." \
+    "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll
 else
   echo "   [R123] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法注入 null-method 守卫，拒绝产出" >&2; exit 1
 fi
@@ -385,14 +368,8 @@ fi
 #   正常方法零变化、PC 端零变化，跨 AU 版本/设备/iOS 一致。幂等、原子写回。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   D124A_PROJ="$ROOT/../../tools/patch_missing_method_zero/patch_missing_method_zero.csproj"
-  if [ -f "$D124A_PROJ" ]; then
-    echo "   [R124a] 让 GetMethodInfoForMissingMethod 返回 IntPtr.Zero（根治坏 method 桩，幂等）..."
-    dotnet run --project "$D124A_PROJ" -c Release -- \
-        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
-      { echo "   [R124a] ✗ 补丁失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R124a] ✗ 找不到 $D124A_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R124a" "$D124A_PROJ" "   [R124a] 让 GetMethodInfoForMissingMethod 返回 IntPtr.Zero（根治坏 method 桩，幂等）..." \
+    "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll
 else
   echo "   [R124a] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法根治坏 method 桩，拒绝产出" >&2; exit 1
 fi
@@ -407,14 +384,8 @@ fi
 #   宿主 dllmap 把 "nebula_guard" -> 主 dylib；失败硬中止（无兜底）。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   D125_PROJ="$ROOT/../../tools/patch_method_guard/patch_method_guard.csproj"
-  if [ -f "$D125_PROJ" ]; then
-    echo "   [R125] 给 il2cpp_runtime_invoke wrapper 加 method 可读性守卫（幂等）..."
-    dotnet run --project "$D125_PROJ" -c Release -- \
-        "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll || \
-      { echo "   [R125] ✗ 补丁失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R125] ✗ 找不到 $D125_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R125" "$D125_PROJ" "   [R125] 给 il2cpp_runtime_invoke wrapper 加 method 可读性守卫（幂等）..." \
+    "$BEPINEX_CORE_DIR"/Il2CppInterop.Runtime.dll
 else
   echo "   [R125] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法加 method 守卫，拒绝产出" >&2; exit 1
 fi
@@ -935,13 +906,8 @@ fi
 #   必须在 R88 facade patch 之后、blob 打包之前；工具幂等；失败硬中止（无兜底）。
 if [ -n "${BEPINEX_CORE_DIR:-}" ] && command -v dotnet >/dev/null 2>&1; then
   V150_PROJ="$ROOT/../../tools/patch_version_compat/patch_version_compat.csproj"
-  if [ -f "$V150_PROJ" ]; then
-    echo "   [R150] 给 BepInEx.Core 注入 Version.Parse 兼容性 prefix（幂等）..."
-    dotnet run --project "$V150_PROJ" -c Release -- "$BEPINEX_CORE_DIR"/BepInEx.Core.dll || \
-      { echo "   [R150] ✗ Version.Parse 兼容 patch 失败，拒绝产出会崩的包" >&2; exit 1; }
-  else
-    echo "   [R150] ✗ 找不到 $V150_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R150" "$V150_PROJ" "   [R150] 给 BepInEx.Core 注入 Version.Parse 兼容性 prefix（幂等）..." \
+    "$BEPINEX_CORE_DIR"/BepInEx.Core.dll
 else
   echo "   [R150] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，无法注入 Version 兼容 patch，拒绝产出" >&2; exit 1
 fi
@@ -953,14 +919,8 @@ fi
 if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
   D242H_PROJ="$ROOT/../../tools/patch_r242_helper/patch_r242_helper.csproj"
-  if [ -f "$D242H_PROJ" ]; then
-    echo "   [R242] IIR 公共元数据遍历 helper 注入（幂等）..."
-    dotnet run --project "$D242H_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R242] ✗ IIR helper 注入失败，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R242] ✗ 找不到 $D242H_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R242" "$D242H_PROJ" "   [R242] IIR 公共元数据遍历 helper 注入（幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
 else
   echo "   [R242] ✗ 缺 dotnet 或 IIR.dll，拒绝产出" >&2; exit 1
 fi
@@ -1023,13 +983,8 @@ fi
 if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
   D235_PROJ="$ROOT/../../tools/patch_convertdelegate_diag/patch_convertdelegate_diag.csproj"
-  if [ -f "$D235_PROJ" ]; then
-    echo "   [R235] ConvertDelegate 7 处栈中立诊断插桩（纯取证·0行为改变·幂等）..."
-    dotnet run --project "$D235_PROJ" -c Release -- "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R235] ✗ 诊断插桩失败/栈校验不过，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R235] ✗ 找不到 $D235_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R235" "$D235_PROJ" "   [R235] ConvertDelegate 7 处栈中立诊断插桩（纯取证·0行为改变·幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
 else
   echo "   [R235] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
@@ -1050,16 +1005,10 @@ if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ] && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ]; then
   D237_PROJ="$ROOT/../../tools/patch_diag_r237/patch_diag_r237.csproj"
-  if [ -f "$D237_PROJ" ]; then
-    echo "   [R237] PC对照后4处栈中立诊断插桩（纯取证·0行为改变·幂等）..."
-    dotnet run --project "$D237_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" \
-      "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" \
-      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" || \
-      { echo "   [R237] ✗ 诊断插桩失败，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R237] ✗ 找不到 $D237_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R237" "$D237_PROJ" "   [R237] PC对照后4处栈中立诊断插桩（纯取证·0行为改变·幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" \
+    "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" \
+    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll"
 else
   echo "   [R237] ✗ 缺 dotnet 或目标 dll，拒绝产出" >&2; exit 1
 fi
@@ -1078,15 +1027,9 @@ if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ] && \
    [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ]; then
   D238_PROJ="$ROOT/../../tools/patch_convertdelegate_fallback/patch_convertdelegate_fallback.csproj"
-  if [ -f "$D238_PROJ" ]; then
-    echo "   [R238] ConvertDelegate Invoke 兜底真修（元数据直取 MethodInfo*，null 保持原路径）..."
-    dotnet run --project "$D238_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" \
-      "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" || \
-      { echo "   [R238] ✗ 兜底插桩失败，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R238] ✗ 找不到 $D238_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R238" "$D238_PROJ" "   [R238] ConvertDelegate Invoke 兜底真修（元数据直取 MethodInfo*，null 保持原路径）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" \
+    "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll"
 else
   echo "   [R238] ✗ 缺 dotnet 或目标 dll，拒绝产出" >&2; exit 1
 fi
@@ -1102,14 +1045,8 @@ fi
 if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ]; then
   D242T_PROJ="$ROOT/../../tools/patch_time_get_time/patch_time_get_time.csproj"
-  if [ -f "$D242T_PROJ" ]; then
-    echo "   [R242] Time icall 直调兜底 + 纯标签诊断（幂等）..."
-    dotnet run --project "$D242T_PROJ" -c Release -- \
-      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" || \
-      { echo "   [R242] ✗ Time 兜底失败，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R242] ✗ 找不到 $D242T_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R242" "$D242T_PROJ" "   [R242] Time icall 直调兜底 + 纯标签诊断（幂等）..." \
+    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll"
 else
   echo "   [R242] ✗ 缺 dotnet 或 UnityEngine.CoreModule.dll，拒绝产出" >&2; exit 1
 fi
@@ -1131,15 +1068,9 @@ if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" ] && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ]; then
   D245_PROJ="$ROOT/../../tools/patch_r245/patch_r245.csproj"
-  if [ -f "$D245_PROJ" ]; then
-    echo "   [R245] GetParameters 虚方法元数据补齐 + Time icall 优先直调 + 诊断（幂等）..."
-    dotnet run --project "$D245_PROJ" -c Release -- \
-      "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" \
-      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" || \
-      { echo "   [R245] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R245] ✗ 找不到 $D245_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R245" "$D245_PROJ" "   [R245] GetParameters 虚方法元数据补齐 + Time icall 优先直调 + 诊断（幂等）..." \
+    "$ROOT/prebuilt-interop/Il2Cppmscorlib.dll" \
+    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll"
 else
   echo "   [R245] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
@@ -1159,14 +1090,8 @@ fi
 if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
   D246_PROJ="$ROOT/../../tools/patch_r246/patch_r246.csproj"
-  if [ -f "$D246_PROJ" ]; then
-    echo "   [R246] ConvertDelegate 改用 IL2CPP metadata C API 构造 ParameterInfo[]（幂等）..."
-    dotnet run --project "$D246_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R246] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R246] ✗ 找不到 $D246_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R246" "$D246_PROJ" "   [R246] ConvertDelegate 改用 IL2CPP metadata C API 构造 ParameterInfo[]（幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
 else
   echo "   [R246] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
@@ -1181,14 +1106,8 @@ fi
 if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
   D266_PROJ="$ROOT/../../tools/patch_trycast_classptr/patch_trycast_classptr.csproj"
-  if [ -f "$D266_PROJ" ]; then
-    echo "   [R268] TryCast/Cast/UnboxUnsafe 补齐 null this 守卫 + NativeClassPtr=0 直取回退（brtrue 落前缀首条，幂等）..."
-    dotnet run --project "$D266_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R268] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R268] ✗ 找不到 $D266_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R268" "$D266_PROJ" "   [R268] TryCast/Cast/UnboxUnsafe 补齐 null this 守卫 + NativeClassPtr=0 直取回退（brtrue 落前缀首条，幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
 else
   echo "   [R266] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
@@ -1203,15 +1122,9 @@ if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
    [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
   D290_PROJ="$ROOT/../../tools/patch_r290/patch_r290.csproj"
-  if [ -f "$D290_PROJ" ]; then
-    echo "   [R290] GameObject 原生桥按名重解析兜底 + [R290] 指针打点（幂等）..."
-    dotnet run --project "$D290_PROJ" -c Release -- \
-      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
-      "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R290] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R290] ✗ 找不到 $D290_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R290" "$D290_PROJ" "   [R290] GameObject 原生桥按名重解析兜底 + [R290] 指针打点（幂等）..." \
+    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
+    "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
 else
   echo "   [R290] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
@@ -1228,19 +1141,16 @@ fi
 #     [R294] R292b 真机 (BUILD=bed5095) 证 get_transform icall=0x116e65410 已命中，
 #     但 calli 参数与函数指针压栈顺序反了，导致 CPU 把 GameObject* 当函数地址跳转 SIGSEGV；
 #     CLI calli 约定「参数先压、函数指针最后压(栈顶)」，R293 对调两处顺序。
+#   [R294 终态 / R296 清理] R293 真机证 icall 内部抛 Il2CppExceptionWrapper，整条 icall
+#     直调路径已移除；现仅保留 baked 按名重解析兜底 + 宿主 nebula_diag_m 诊断，
+#     R295 再覆盖 UnityEngine.Object::op_Inequality/op_Equality，R296 合并四处重复逻辑。
 if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
    [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
   D291_PROJ="$ROOT/../../tools/patch_r291/patch_r291.csproj"
-  if [ -f "$D291_PROJ" ]; then
-    echo "   [R294] GameObject icall 直调 + 宿主指针诊断（幂等）..."
-    dotnet run --project "$D291_PROJ" -c Release -- \
-      "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
-      "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" || \
-      { echo "   [R294] ✗ 补丁失败/IL 栈校验不过，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R294] ✗ 找不到 $D291_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R294" "$D291_PROJ" "   [R294/R295] GameObject/Object 按名重解析兜底 + 宿主指针诊断（幂等）..." \
+    "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
+    "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
 else
   echo "   [R294] ✗ 缺 dotnet 或 interop dll，拒绝产出" >&2; exit 1
 fi
@@ -1253,14 +1163,8 @@ fi
 if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
    [ -f "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll" ]; then
   D283_PROJ="$ROOT/../../tools/patch_diag_r283/patch_diag_r283.csproj"
-  if [ -f "$D283_PROJ" ]; then
-    echo "   [R288] 协程驱动诊断插桩 + NebulaPump 逐帧泵 WrapToIl2Cpp / IME::MoveNext（0 行为改变，幂等）..."
-    dotnet run --project "$D283_PROJ" -c Release -- \
-      "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll" || \
-      { echo "   [R284] ✗ 诊断插桩失败，拒绝产出" >&2; exit 1; }
-  else
-    echo "   [R284] ✗ 找不到 $D283_PROJ，拒绝产出" >&2; exit 1
-  fi
+  run_patch "R288" "$D283_PROJ" "   [R288] 协程驱动诊断插桩 + NebulaPump 逐帧泵 WrapToIl2Cpp / IME::MoveNext（0 行为改变，幂等）..." \
+    "$BEPINEX_CORE_DIR/BepInEx.Unity.IL2CPP.dll"
 else
   echo "   [R284] ✗ 缺 dotnet 或 BepInEx.Unity.IL2CPP.dll，拒绝产出" >&2; exit 1
 fi

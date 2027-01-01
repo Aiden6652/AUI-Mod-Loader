@@ -76,3 +76,4 @@ iOS 对可执行页实施 W^X，UnityFramework 的 `__TEXT` 为签名 R-X 页。
 
 `vm_region_64` 只返回「≥ 查询地址的第一个 region 起点」，故判据须验 `a <= page < a+sz` 而非 `a == page`，并以 `vm_read_overwrite` 实测 16 字节（含 `methodPointer@+8`）为准；R294c 前两者误判一度使 `il2cpp_runtime_invoke` 恒返回 0。
 R295 在此守卫之上增加 `nebula_method_resolve`：`methodPointer==0` 时以 `il2cpp_method_get_name` / `il2cpp_method_get_declaring_type` / `il2cpp_method_get_param_count` + `il2cpp_class_get_method_from_name` 按名重绑定已绑定 `MethodInfo*`；正常路径原样返回。
+R296 清理掉 R291–R293 已禁用的 `il2cpp_resolve_icall` 直调死分支，统合为 `EmitBynameRebind`；构建侧统一 `run_patch`，40 个补丁调用与参数完全等价。

@@ -13,6 +13,7 @@
 | `[host][R294]` | Host version banner | Confirm you are testing the current build |
 | `[R294] ... readable=0` | Legacy false negative before R294c; on `BUILD=2732157` trust `pageProt/pageMax/share`; by-name resolution takes effect only when `byname` appears with `readable=1` |
 | `[R295] rebind failed` | IL2CPP name-based export unavailable or class pointer is 0; check the four pointers in `[R295] il2cpp symbols` |
+| `[R294] ... icall` tags gone | R296 removed the never-taken icall dead branch; check `[R294] ... byname/method` and `[R295] ... baked` instead |
 | `[R288] heartbeat` / `[R288] UnityDL` / `[R288] NebulaPump resolved` / `[R288] NebulaPump calls` / `[R288-M] NebulaPump drove managed coroutine frames` | Read-only 100ms main-queue heartbeat + 120Hz vsync probe; no Unity resume notifications posted |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx patch progress reached the end | Normal |

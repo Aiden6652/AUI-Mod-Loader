@@ -76,3 +76,4 @@ R266 raised the bad-branch cap from 256 to **4096**, matching the R261 instructi
 
 `vm_region_64` returns the first region start at or above the queried address, so the check must be `a <= page < a+sz` (not `a == page`), plus a 16-byte `vm_read_overwrite` probe covering `methodPointer@+8`; before R294c this misclassification made `il2cpp_runtime_invoke` always return 0.
 On top of this guard, R295 adds `nebula_method_resolve`: when `methodPointer==0`, rebind via `il2cpp_method_get_name` / `il2cpp_method_get_declaring_type` / `il2cpp_method_get_param_count` + `il2cpp_class_get_method_from_name`; normal path returns the original pointer.
+R296 removed the disabled `il2cpp_resolve_icall` dead branches from R291–R293 and unified the rebind logic into `EmitBynameRebind`; build-side `run_patch` keeps all 40 patch calls and args identical.

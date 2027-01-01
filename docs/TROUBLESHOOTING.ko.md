@@ -13,6 +13,7 @@
 | `[host][R294]` | 호스트 버전 배너 | 현재 빌드인지 확인 |
 | `[R294] ... readable=0` | R294c 이전 오판; `BUILD=2732157`부터는 `pageProt/pageMax/share` 실측 기준; `byname`과 `readable=1`이 함께 나와야 이름 기반 재해석 적용 |
 | `[R295] rebind 실패` | IL2CPP 이름 기반 export 미사용 또는 클래스 포인터 0; `[R295] il2cpp 심볼` 4개 포인터 확인 |
+| `[R294] ... icall` 태그 사라짐 | R296에서 실행되지 않던 icall 죽은 분기 제거; `[R294] ... byname/method` 및 `[R295] ... baked` 확인 |
 | `[R288] 하트비트` / `[R288] UnityDL` / `[R288] NebulaPump 해석` / `[R288] NebulaPump calls` / `[R288-M] NebulaPump drove managed coroutine frames` | 읽기 전용 100ms 메인 큐 하트비트 + 120Hz vsync 프로브; Unity 복구 알림 미발행 |
 | `[R278] t0 pulse` | `unique_pc` 高→Unity 在跑帧，问题在 NOS 协程/渲染；单一 PC→主循环停帧 |
 | `PatchAll seq=339 ok=330` | BepInEx 패치 진행 완료 | 정상 |
