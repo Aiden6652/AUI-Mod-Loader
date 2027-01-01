@@ -1112,6 +1112,23 @@ else
   echo "   [R266] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R305] R304 真机：AssetBundle 平台转换已生效（Build target=5 消失），但模组先卡在
+#   NebulaPlugin.LoadInternal -> ConvertDelegate[UnityAction`2]
+#   -> DelegateSupport.GenerateNativeToManagedTrampoline
+#   -> Il2CppSystem.Reflection.MethodBase.GetParameters() 抛 Il2CppException。
+# 反编译 Il2CppInterop v1.6.0 源码确认 `nativeMethod.GetParameters()` 返回值直接 pop
+# 丢弃，是纯死代码，却踩了 iOS 上 RuntimeMethodInfo::GetParameters 坏链。
+# 修法：删除 ldarg.0 + callvirt GetParameters + pop 三条死指令（栈净 0、零语义变化，
+# 不动 IPA/模组 dll/PC 原生联机），内置幂等；必须在 R246 改写 DLL 之后、blob 打包之前跑。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D305_PROJ="$ROOT/../../tools/patch_r305/patch_r305.csproj"
+  run_patch "R305" "$D305_PROJ" "   [R305] 删除 GenerateNativeToManagedTrampoline 中未使用的 nativeMethod.GetParameters() 死调用（幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
+else
+  echo "   [R305] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 # [R290] R289 真机完整堆栈定死 CoLoadNebula 首帧 NRE 在
 #   Nebula.Utilities.UnityHelper.CreateObject -> IL_0018 Transform::SetParent，
 #   唯一可能 = UnityEngine.GameObject::get_transform() 返回 null（interop 内
