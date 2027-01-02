@@ -141,6 +141,11 @@ namespace IceInEx
                 Log("[R302] 未发现 Windows SerializedFile，保持原 bundle");
                 return null;
             }
+            // [R315] 平台标记改完后再把 iOS 不支持的 BC3/DXT5 纹理转成 RGBA32，
+            // 失败则保留 R302 的平台转换结果，零退化。
+            UnityFSTextureConverter.Log = Log;
+            byte[] texFixed = UnityFSTextureConverter.Convert(outBuf, dataStart, dirs, biNew);
+            if (texFixed != null) return texFixed;
             Log("[R302] 转换完成 UnityFS: " + d.Length + " -> " + outBuf.Length +
                 " blocks=" + nBlocks + " dirs=" + nDirs + " patched=" + patched);
             return outBuf;

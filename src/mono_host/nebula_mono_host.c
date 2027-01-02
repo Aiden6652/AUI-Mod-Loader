@@ -3196,7 +3196,14 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                R234/R235 两次寄存器完全一致(ASLR 后 LR 相对 UnityFramework 偏移相同,
                pc-sp=0x12c0, x1=sp+8, x2=1),证伪偶发竞态;反汇编 LR 处 VMA=0x246a2c
                (slide=0x118000000) 为 madd、前一条非 bl,连 LR 都不是合法返回地址。
-               只打 ==PC 的寄存器与栈槽,不加任何行为改变。 */
+               只打 ==PC 的寄存器与栈槽,不加任何行为改变。
+               [R314] 真机 R312 日志同一 PC 反复取证 169 次刷屏拖慢主线程；
+               纯日志节流：同一 PC 最多输出 2 次（首次 + 一次复核），换 PC 重置，
+               取证内容与 fault 恢复路径一字不改。 */
+            static uintptr_t r236_last_pc = 0;
+            static int r236_pc_hits = 0;
+            if (r236_last_pc != pc210) { r236_last_pc = pc210; r236_pc_hits = 0; }
+            if (++r236_pc_hits <= 2)
             {
                 uintptr_t r236_pc = pc210;
                 uintptr_t r236_sp = (uintptr_t)ss->__sp;

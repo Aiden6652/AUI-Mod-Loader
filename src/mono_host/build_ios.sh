@@ -1129,6 +1129,22 @@ else
   echo "   [R305] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R314] R312/R313 真机：ConvertDelegate[UnityAction] 在 DynamicMethod.CreateDelegate
+#   抛 "signature is not compatible" -> MouseOverPopup.Awake 半途失败 ->
+#   每帧 Update() NRE 171 次 + [R236] 取证刷屏，导致进主界面后严重卡顿。
+#   根因：R259 把 MethodSignature::_hashCode 改成原生指针哈希，坏指针碰撞使
+#   ourDelegateTypes 缓存命中不同签名的委托类型。
+#   真修：GenerateNativeToManagedTrampoline 改为直调 CreateDelegateType，
+#   按托管签名现造与 DynamicMethod 一致的委托类型，绕开坏缓存；栈效果逐字等价。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D314_PROJ="$ROOT/../../tools/patch_r314/patch_r314.csproj"
+  run_patch "R314" "$D314_PROJ" "   [R314] 委托 trampoline 按托管签名现造类型，绕开坏哈希缓存（幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
+else
+  echo "   [R314] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 # [R290] R289 真机完整堆栈定死 CoLoadNebula 首帧 NRE 在
 #   Nebula.Utilities.UnityHelper.CreateObject -> IL_0018 Transform::SetParent，
 #   唯一可能 = UnityEngine.GameObject::get_transform() 返回 null（interop 内
