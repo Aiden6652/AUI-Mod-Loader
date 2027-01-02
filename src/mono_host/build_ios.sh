@@ -1162,6 +1162,22 @@ else
   echo "   [R317] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R320] R318 真机（加载链与房间交互恢复后暴露）：
+#   1) UnityEngine.RenderTexture::get_depth 的 icall 在 iOS AOT 中未解析，
+#      NebulaGameManager 构造中断 -> 后续 preprocessor/RPC 注册链全掐；
+#      按 iOS 真实签名 int get_depth() 补 native 入口（q0=0，零依赖、幂等）。
+#   2) MetaScreen/NebulaManager 的 Il2CppClassPointerStore/NativeClassPtr 已存在时
+#      RegisterTypeInIl2Cpp 仍抛 "already injected"，点按钮/进房间触发 cctor 异常
+#      打堆栈拖慢交互；入口加 InjectedTypes.ContainsKey 短路已注册类型，重复注入静默返回。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D320_PROJ="$ROOT/../../tools/patch_r320/patch_r320.csproj"
+  run_patch "R320" "$D320_PROJ" "   [R320] 补 get_depth icall + 已注入类型幂等短路（幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
+else
+  echo "   [R320] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 # [R290] R289 真机完整堆栈定死 CoLoadNebula 首帧 NRE 在
 #   Nebula.Utilities.UnityHelper.CreateObject -> IL_0018 Transform::SetParent，
 #   唯一可能 = UnityEngine.GameObject::get_transform() 返回 null（interop 内

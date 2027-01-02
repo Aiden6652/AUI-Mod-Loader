@@ -3059,6 +3059,35 @@ static int g_r220_counts[16];
 
 static long nebula_ps(void);
 static uintptr_t nebula_jit_alias_base(uintptr_t base);
+/* [R319] 合法 mono JIT W^X 写窗口取指 fault 快速判据（纯只读 mach 查询，无副作用）。
+   命中后取证日志按「同页同 PC 前2次 + 每4096次」节流，不再被 R271 坏跳转链的
+   「每换一个 LR 就打整套现场」规则误放行；fault 恢复路径一字不改、零跳过零伪造。 */
+static int nebula_r319_is_wx_insn_fault(uintptr_t pg, uintptr_t pc, long ps)
+{
+    if (!pg || !pc || ps <= 0 || pg != (pc & ~((uintptr_t)ps - 1))) return 0;
+    vm_address_t a = (vm_address_t)pg;
+    vm_size_t s = 0;
+    vm_region_basic_info_data_64_t b;
+    mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t o = MACH_PORT_NULL;
+    memset(&b, 0, sizeof(b));
+    if (vm_region_64(mach_task_self(), &a, &s, VM_REGION_BASIC_INFO_64,
+                     (vm_region_info_t)&b, &c, &o) != KERN_SUCCESS ||
+        pg < a || pg >= a + s || b.shared > 1 ||
+        !(b.max_protection & VM_PROT_EXECUTE) ||
+        !(b.max_protection & VM_PROT_WRITE) ||
+        !(b.protection & VM_PROT_WRITE) ||
+        (b.protection & VM_PROT_EXECUTE) ||
+        !(b.protection & VM_PROT_READ))
+        return 0;
+    uint32_t ins = 0;
+    mach_msg_type_number_t rd = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc, 4,
+                          (vm_address_t)&ins, &rd) != KERN_SUCCESS ||
+        rd != 4 || ins == 0u || ((ins >> 16) == 0u))
+        return 0;
+    return 1;
+}
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
     /* 递归哨兵：只拦【同线程】handler 内二次 fault；第二次直接转发默认处置，
@@ -3124,9 +3153,21 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         int r271_ind = (r234_pc != 0 && (r271_x17 == r234_pc || r271_x16 == r234_pc));
         if (r271_ind && r271_lr == s_r271_lr) s_r271_cnt++;
         else { s_r271_lr = r271_lr; s_r271_cnt = 1; }
-        int r234_show = (s_r234_same <= 2 || (s_r234_same % 4096) == 0 ||
-                         (r271_ind && s_r271_cnt >= 2 &&
-                          (s_r271_cnt <= 2 || (s_r271_cnt % 512) == 0)));
+        /* [R319] 合法 JIT W^X 取指 fault 的 x16/x17==PC 且 LR 在 Mono JIT 各处
+           交替，旧 r271_ind 规则每换一个 LR 就重放整套 13 行取证 + 5KB 栈读，
+           218 次 fault 刷出 214 套现场直接拖垮交互与创建房间。
+           [R319b] 两个合法 JIT PC(0x1663d31d8 / 0x175347288)交替时，
+           s_r234_same 每次都被重置为 1，单靠同 PC 连续计数仍会 111+88 套刷屏；
+           故合法 W^X fault 单独用进程级累计计数节流（前 2 次 + 每 512 次），
+           与坏跳转链 s_r234_same/r271_ind 彻底解耦，坏跳转链取证规则一字不变。 */
+        int r319_wx = nebula_r319_is_wx_insn_fault((uintptr_t)pg, r234_pc, ps);
+        static int r319_wx_hits = 0;
+        if (r319_wx) r319_wx_hits++;
+        int r234_show = r319_wx
+            ? (r319_wx_hits <= 2 || (r319_wx_hits % 512) == 0)
+            : (s_r234_same <= 2 || (s_r234_same % 4096) == 0 ||
+               (r271_ind && s_r271_cnt >= 2 &&
+                (s_r271_cnt <= 2 || (s_r271_cnt % 512) == 0)));
         if (r234_show) {
         vm_address_t a = pg;
         vm_size_t sz = 0;
@@ -3435,7 +3476,9 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                             (bw287.protection & VM_PROT_EXECUTE)) {
                             r287_wx_ok = 1;
                         } else {
-                            struct timespec tw287 = {0, 2000000}; /* 2ms */
+                            /* [R319] 2ms→200us：mono W^X 写窗口通常几十~几百微秒即关，
+                               缩短单次取指 fault 等待，交互/创建房间不再被 spin 拖住 */
+                            struct timespec tw287 = {0, 200000}; /* 200us */
                             nanosleep(&tw287, NULL);
                         }
                     }
