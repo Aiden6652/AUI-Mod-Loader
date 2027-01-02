@@ -145,6 +145,8 @@ namespace IceInEx
             // 失败则保留 R302 的平台转换结果，零退化。
             UnityFSTextureConverter.Log = Log;
             byte[] texFixed = UnityFSTextureConverter.Convert(outBuf, dataStart, dirs, biNew);
+            byte[] shaderFixed = UnityFSShaderConverter.Convert(texFixed != null ? texFixed : outBuf);
+            if (shaderFixed != null) return shaderFixed;
             if (texFixed != null) return texFixed;
             Log("[R302] 转换完成 UnityFS: " + d.Length + " -> " + outBuf.Length +
                 " blocks=" + nBlocks + " dirs=" + nDirs + " patched=" + patched);
@@ -251,7 +253,7 @@ namespace IceInEx
             }
         }
 
-        private static byte[] DecompressBlock(byte[] src, int off, int compSize, int uncompSize, int compFlag)
+        internal static byte[] DecompressBlock(byte[] src, int off, int compSize, int uncompSize, int compFlag)
         {
             if (compSize <= 0 || uncompSize < 0 || off < 0 || off + compSize > src.Length) return null;
             if (uncompSize == 0) return new byte[0];

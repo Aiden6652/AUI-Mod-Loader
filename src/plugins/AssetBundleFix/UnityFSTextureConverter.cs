@@ -44,14 +44,14 @@ namespace IceInEx
         private const int FMT_DXT5 = 12;
         private const int FMT_RGBA32 = 4;
 
-        private static readonly Dictionary<string, int> FixedSizes = new Dictionary<string, int> {
+        internal static readonly Dictionary<string, int> FixedSizes = new Dictionary<string, int> {
             {"bool",1},{"SInt8",1},{"UInt8",1},{"char",1},{"short",2},{"SInt16",2},
             {"unsigned short",2},{"UInt16",2},{"int",4},{"SInt32",4},{"unsigned int",4},
             {"UInt32",4},{"float",4},{"Type*",4},{"long long",8},{"SInt64",8},
             {"unsigned long long",8},{"UInt64",8},{"double",8},{"FileSize",8}
         };
 
-        private static readonly System.Collections.Generic.Dictionary<int, string> CommonStrings =
+        internal static readonly System.Collections.Generic.Dictionary<int, string> CommonStrings =
             new System.Collections.Generic.Dictionary<int, string> {
             {0, "AABB"}, {5, "AnimationClip"}, {19, "AnimationCurve"},
             {34, "AnimationState"}, {49, "Array"}, {55, "Base"},
@@ -195,7 +195,7 @@ namespace IceInEx
             return outBuf;
         }
 
-        private static byte[] BuildBlocksInfo(byte[] oldBi, long totalUncomp, FsDir[] dirs)
+        internal static byte[] BuildBlocksInfo(byte[] oldBi, long totalUncomp, FsDir[] dirs)
         {
             using (var ms = new System.IO.MemoryStream())
             {
@@ -218,7 +218,7 @@ namespace IceInEx
             }
         }
 
-        private static void ParseSerializedFile(byte[] d, int start, int size, List<TexFix315> fixes)
+        internal static void ParseSerializedFile(byte[] d, int start, int size, List<TexFix315> fixes)
         {
             if (size < 64 || start + size > d.Length) return;
             if (ReadI32BE(d, start + 8) != 22) return;
@@ -282,7 +282,7 @@ namespace IceInEx
             }
         }
 
-        private static TexFix315 ReadTexFields(TTNode315 root, byte[] d, int baseOff, int alignBase, int expectSize)
+        internal static TexFix315 ReadTexFields(TTNode315 root, byte[] d, int baseOff, int alignBase, int expectSize)
         {
             var fields = new Dictionary<string, int>();
             int calc = WalkTree(root, d, baseOff, alignBase, 0, "", fields);
@@ -307,7 +307,7 @@ namespace IceInEx
             };
         }
 
-        private static int WalkTree(TTNode315 n, byte[] d, int baseOff, int alignBase, int pos, string path,
+        internal static int WalkTree(TTNode315 n, byte[] d, int baseOff, int alignBase, int pos, string path,
                                     Dictionary<string, int> fields)
         {
             int start = pos;
@@ -346,14 +346,14 @@ namespace IceInEx
             return pos;
         }
 
-        private static int FixedSize(TTNode315 n)
+        internal static int FixedSize(TTNode315 n)
         {
             int v;
             if (FixedSizes.TryGetValue(n.Type, out v)) return v;
             return n.ByteSize > 0 ? n.ByteSize : 0;
         }
 
-        private static TTNode315 ParseTypeTree(byte[] d, ref int p, int limit)
+        internal static TTNode315 ParseTypeTree(byte[] d, ref int p, int limit)
         {
             if (p + 8 > limit) return null;
             int nodeCount = ReadI32LE(d, p); p += 4;
@@ -398,7 +398,7 @@ namespace IceInEx
             return root;
         }
 
-        private static string GetTypeStr(byte[] d, int strOff, int strSize, int val)
+        internal static string GetTypeStr(byte[] d, int strOff, int strSize, int val)
         {
             if ((val & unchecked((int)0x80000000)) != 0)
             {
@@ -413,7 +413,7 @@ namespace IceInEx
 
         // 标准 BC3 / DXT5 解码：alpha 前 8 字节 + 48bit 索引，颜色后 8 字节 + 32bit 索引
         // 直接写入目标数组，零每纹理临时缓冲
-        private static bool DecodeBC3(byte[] src, int off, byte[] dst, int dstOff, int w, int h)
+        internal static bool DecodeBC3(byte[] src, int off, byte[] dst, int dstOff, int w, int h)
         {
             int bw = (w + 3) / 4, bh = (h + 3) / 4;
             if (off < 0 || off + bw * bh * 16 > src.Length) return false;
@@ -479,55 +479,55 @@ namespace IceInEx
             return true;
         }
 
-        private static int Align4(int p) { return (p + 3) & ~3; }
-        private static int AlignAbs(int baseOff, int pos) { return Align4(baseOff + pos) - baseOff; }
-        private static int SkipCstr(byte[] d, int p) { while (p < d.Length && d[p] != 0) p++; return p + 1; }
-        private static int IndexOfZero(byte[] d, int p, int limit)
+        internal static int Align4(int p) { return (p + 3) & ~3; }
+        internal static int AlignAbs(int baseOff, int pos) { return Align4(baseOff + pos) - baseOff; }
+        internal static int SkipCstr(byte[] d, int p) { while (p < d.Length && d[p] != 0) p++; return p + 1; }
+        internal static int IndexOfZero(byte[] d, int p, int limit)
         {
             while (p < limit && d[p] != 0) p++;
             return p < limit ? p : -1;
         }
-        private static int ReadU16LE(byte[] d, int p) { return d[p] | (d[p + 1] << 8); }
-        private static int ReadI32LE(byte[] d, int p)
+        internal static int ReadU16LE(byte[] d, int p) { return d[p] | (d[p + 1] << 8); }
+        internal static int ReadI32LE(byte[] d, int p)
         {
             return d[p] | (d[p + 1] << 8) | (d[p + 2] << 16) | (d[p + 3] << 24);
         }
-        private static long ReadI64LE(byte[] d, int p)
+        internal static long ReadI64LE(byte[] d, int p)
         {
             return (uint)ReadI32LE(d, p) | ((long)ReadI32LE(d, p + 4) << 32);
         }
-        private static void WriteI32LE(byte[] d, int p, int v)
+        internal static void WriteI32LE(byte[] d, int p, int v)
         {
             d[p] = (byte)v; d[p + 1] = (byte)(v >> 8); d[p + 2] = (byte)(v >> 16); d[p + 3] = (byte)(v >> 24);
         }
-        private static void WriteI64LE(byte[] d, int p, long v)
+        internal static void WriteI64LE(byte[] d, int p, long v)
         {
             WriteI32LE(d, p, (int)v); WriteI32LE(d, p + 4, (int)(v >> 32));
         }
-        private static int ReadI32BE(byte[] d, int p)
+        internal static int ReadI32BE(byte[] d, int p)
         {
             return (d[p] << 24) | (d[p + 1] << 16) | (d[p + 2] << 8) | d[p + 3];
         }
-        private static long ReadI64BE(byte[] d, int p)
+        internal static long ReadI64BE(byte[] d, int p)
         {
             return ((long)(uint)ReadI32BE(d, p) << 32) | (uint)ReadI32BE(d, p + 4);
         }
-        private static void WriteI32BE(byte[] d, int p, int v)
+        internal static void WriteI32BE(byte[] d, int p, int v)
         {
             d[p] = (byte)(v >> 24); d[p + 1] = (byte)(v >> 16); d[p + 2] = (byte)(v >> 8); d[p + 3] = (byte)v;
         }
-        private static void WriteI64BE(byte[] d, int p, long v)
+        internal static void WriteI64BE(byte[] d, int p, long v)
         {
             WriteI32BE(d, p, (int)(v >> 32)); WriteI32BE(d, p + 4, (int)v);
         }
-        private static void WriteI32BE(System.IO.Stream s, int v)
+        internal static void WriteI32BE(System.IO.Stream s, int v)
         {
             s.WriteByte((byte)(v >> 24)); s.WriteByte((byte)(v >> 16));
             s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v);
         }
-        private static void WriteU32BE(System.IO.Stream s, uint v) { WriteI32BE(s, (int)v); }
-        private static void WriteU16BE(System.IO.Stream s, int v) { s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v); }
-        private static void WriteI64BE(System.IO.Stream s, long v)
+        internal static void WriteU32BE(System.IO.Stream s, uint v) { WriteI32BE(s, (int)v); }
+        internal static void WriteU16BE(System.IO.Stream s, int v) { s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v); }
+        internal static void WriteI64BE(System.IO.Stream s, long v)
         {
             WriteU32BE(s, (uint)(v >> 32)); WriteU32BE(s, (uint)v);
         }

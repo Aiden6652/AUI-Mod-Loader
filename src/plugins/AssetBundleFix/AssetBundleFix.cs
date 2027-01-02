@@ -2,6 +2,10 @@
 // [R303] 加转换结果磁盘/内存缓存，热启动跳过 LZMA 全量解压与重打包
 // [R304] 真机 R302 转换正确但仍报 Build target=5：__args[0] 写回未传到 IL2Cpp 原生加载链；
 //        改为 Prefix 短路 + 强类型委托直调 LoadFromMemory_Internal，新数组作为真实实参传入
+// [R322] 24 个 Windows(D3D11) 模组自定义 shader 精确移植 iOS(Metal)：
+//        按 shader 名 + subprogram 索引查内嵌 HLSLcc MSL 表，逐条重建 202012090
+//        Metal ShaderSubProgram（0xF00DCAFE + 明文 MSL + channels/type/platform），
+//        并同步改 SerializedPass.m_Platforms 与对象表/8 字节对齐布局，跨模组自动生效。
 // [R306] 真机 R305：AssetBundle 平台转换已真通（188096527 bytes 加载成功），但 iOS
 //        UnityFramework 的 icall 表被裁剪，同步 LoadAsset_Internal /
 //        LoadAssetWithSubAssets_Internal 根本不存在，只有异步版本与 GetResult/allAssets；
@@ -34,7 +38,7 @@ using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace IceInEx
 {
-    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.3.0")]
+    [BepInPlugin("com.iceinex.assetbundlefix", "IceInEx AssetBundle Platform Fix", "1.4.0")]
     public class AssetBundleFixPlugin : BasePlugin
     {
         internal static ManualLogSource L;
@@ -60,6 +64,7 @@ namespace IceInEx
         {
             L = Log;
             UnityFSConverter.Log = LogMsg;
+            UnityFSShaderConverter.Log = LogMsg;
             try
             {
                 var harmony = new Harmony("com.iceinex.assetbundlefix");
