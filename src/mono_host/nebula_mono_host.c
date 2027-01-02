@@ -3477,7 +3477,10 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                             /* [R308] 放宽 stub 识别：add/adrp x16|x17 + br x16|x17。
                                按 LR-4 的 bl 唯一索引 IPA 原字节恢复表，只认逐字节
                                核对过的组合，handler 内零文件 I/O / 零 malloc。 */
-                            int rn_273 = ((t1_273 & 0xfc1fffffu) == 0xd61f0000u)
+                            /* [R309] br Xn = 0xd61f0000 | (Rn<<5)，Rn 在 bit9:5；
+                               R308 误用 0xfc1fffff 未清 Rn 位，导致 br x17 恒判
+                               stub=0，20 字节 AOT 原指令恢复从未触发。 */
+                            int rn_273 = ((t1_273 & 0xfc1fe01fu) == 0xd61f0000u)
                                 ? (int)((t1_273 >> 5) & 0x1fu) : -1;
                             int stub_273 = rn_273 >= 0 &&
                                 (((t0_273 & 0x7f800000u) == 0x11000000u) ||
@@ -3589,29 +3592,34 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                 fflush(g_logfp);
                             }
                         }
-                        /* [R287/R308] 活锁熔断：同一 (LR,target) 确认对重定向 >= 8 次仍回到
+                        /* [R287/R308/R309] 活锁熔断：同一 (LR,target) 确认对重定向 >= 8 次仍回到
                            同一页，即为 JIT 跳板自循环（R286 hits=1024/2048）。
                            [R308] R307 真机 296MB / 222896 次死循环铁证：PC=0xab055222
                            本身未映射，vm_region_64 返回的 max=0x5 属于别的区域，
                            旧判据误以为 PC 页可 X 而「原地重试」，必然立刻再 fault。
-                           只有 PC 确实落在可执行映射内才允许原地重试（零跳过）；
-                           PC 未映射/无 X 时带现场主动中止，绝不无限刷日志。 */
+                           [R309] R308 真机铁证：PC=0x171e50c40 在 prot=0x3(RW)
+                           max=0x7(RWX) 的合法 Mono JIT W^X 写窗口内，R308 误按
+                           当前 protection 无 X 直接 abort()，导致 NOS 加载动画前崩溃。
+                           判据按 max_protection（页面是否允许执行）：只有 PC 未映射
+                           或页面根本不可执行才带现场中止；合法 W^X 窗口原地重试
+                           （零跳过），并结合上方 R309 坏桩恢复根治活锁成因。 */
                         if (confirmed270 && hits270 >= 8 &&
                             (bpc270.max_protection & VM_PROT_EXECUTE)) {
                             if (hits270 == 8 && g_logfp) {
                                 fprintf(g_logfp,
                                     "[R287] JIT W^X 活锁熔断 lr=0x%lx target=0x%lx hits=%d "
-                                    "PC=0x%lx pc_region_ok=%d pc_prot=%x\n",
+                                    "PC=0x%lx pc_region_ok=%d pc_prot=%x pc_max=%x\n",
                                     (unsigned long)lr270, (unsigned long)target270,
                                     hits270, (unsigned long)pc270,
-                                    pc_region_ok270, (unsigned int)bpc270.protection);
+                                    pc_region_ok270, (unsigned int)bpc270.protection,
+                                    (unsigned int)bpc270.max_protection);
                                 fflush(g_logfp);
                             }
                             if (!pc_region_ok270 ||
-                                !(bpc270.protection & VM_PROT_EXECUTE)) {
+                                !(bpc270.max_protection & VM_PROT_EXECUTE)) {
                                 if (g_logfp) {
                                     fprintf(g_logfp,
-                                        "[R308] 熔断中止：PC=0x%lx 不在可执行映射内 "
+                                        "[R309] 熔断中止：PC=0x%lx 未映射或页面不可执行 "
                                         "lr=0x%lx target=0x%lx bl=%08x "
                                         "lr-4..=%08x/%08x/%08x/%08x "
                                         "target..=%08x/%08x/%08x/%08x\n",
