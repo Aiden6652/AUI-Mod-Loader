@@ -3483,9 +3483,19 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                两版都使 br x17(0xd61f0220) 恒判 stub=0，
                                20 字节 AOT 原指令恢复从未触发，重定向跑满
                                65536 次后 SIGSEGV（R309 真机 92MB 铁证）。 */
-                            int rn_273 = ((t1_273 & 0xfffffc1fu) == 0xd61f0000u)
-                                ? (int)((t1_273 >> 5) & 0x1fu) : -1;
-                            int stub_273 = rn_273 >= 0 &&
+                            /* [R312] R311 真机钉死同一 bl 的两种 Dobby 坏桩形态：
+                               形态 A (R309): target+0=add x17,x17,#imm; target+4=br x17;
+                               形态 B (R311): target+0=br x17; target+4..+12 仍是 IPA 原字节。
+                               只认「br x17 落在 target+0 或 +4，且尾 8 字节与 IPA 原字节
+                               逐字相符」的组合，再按 IPA 原字节恢复，零盲写、零误伤。 */
+                            int rn_273 = -1, br_at0_312 = 0;
+                            if ((t0_273 & 0xfffffc1fu) == 0xd61f0000u) {
+                                rn_273 = (int)((t0_273 >> 5) & 0x1fu);
+                                br_at0_312 = 1;
+                            } else if ((t1_273 & 0xfffffc1fu) == 0xd61f0000u) {
+                                rn_273 = (int)((t1_273 >> 5) & 0x1fu);
+                            }
+                            int add_adrp_312 = rn_273 >= 0 &&
                                 (((t0_273 & 0x7f800000u) == 0x11000000u) ||
                                  ((t0_273 & 0x9f000000u) == 0x90000000u)) &&
                                 (((t0_273 >> 5) & 0x1fu) == (uint32_t)rn_273) &&
@@ -3501,15 +3511,22 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                 orig2_274 = 0x910043fdu; /* add x29,sp,#0x10 */
                                 orig3_274 = 0xaa0003f3u; /* mov x19,x0 */
                             } else if (bl270 == 0x9408a275u) {
-                                /* [R308] IPA __TEXT,__text 0x1eb7e20 起 20 字节
-                                   （slide=0x11570c000，bl 指向 0x1175c3e24） */
+                                /* [R308/R312] IPA __TEXT,__text 0x1eb7e20 起 20 字节
+                                   （R311 真机 slide=0x113400000，bl 指向 0x1152b7e24） */
                                 orig4_276 = 0xd65f03c0u; /* ret */
                                 orig0_273 = 0x52800000u; /* mov w0,#0 */
                                 orig1_273 = 0xd65f03c0u; /* ret */
                                 orig2_274 = 0xd10183ffu; /* sub sp,sp,#0x60 */
                                 orig3_274 = 0xa90357f6u; /* stp x22,x23,[sp,#0x30] */
                             } else known_308 = 0;
-                            if (stub_273 && known_308) {
+                            uint32_t t2_312 = *(volatile uint32_t *)(target270 + 8);
+                            uint32_t t3_312 = *(volatile uint32_t *)(target270 + 12);
+                            int stub_273 = known_308 && rn_273 == 17 &&
+                                t2_312 == orig2_274 && t3_312 == orig3_274 &&
+                                (br_at0_312
+                                    ? (t1_273 == orig1_273)
+                                    : (add_adrp_312 && t1_273 == 0xd61f0220u));
+                            if (stub_273) {
                                 const char *src_273 = "ipa-verified";
                                 {
                                     long ps273 = nebula_ps();
@@ -3536,8 +3553,13 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                            R276 仅在 4B4 确为 adrp x17 时一并恢复，
                                            共 20 字节逐字读回，零跳过零伪造。 */
                                         uint32_t pre4_274 = *(volatile uint32_t *)(target270 - 4);
+                                        /* [R312] Dobby 12 字节跳板残留可能是 adrp x17 或
+                                           add x17,x17,#imm，两者都按 IPA 原字节恢复 orig4 */
                                         int adrp17_276 =
-                                            ((pre4_274 & 0x9f00001fu) == 0x90000011u);
+                                            ((pre4_274 & 0x9f00001fu) == 0x90000011u) ||
+                                            (((pre4_274 & 0x7f800000u) == 0x11000000u) &&
+                                             ((pre4_274 >> 5) & 0x1fu) == 17u &&
+                                             (pre4_274 & 0x1fu) == 17u);
                                         uint32_t old2_274 = w273[2], old3_274 = w273[3];
                                         if (adrp17_276) w273[-1] = orig4_276;
                                         if (old2_274 != orig2_274) w273[2] = orig2_274;
