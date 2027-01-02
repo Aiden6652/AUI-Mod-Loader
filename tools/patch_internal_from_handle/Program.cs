@@ -135,11 +135,52 @@ class Program
         return null;
     }
 
+    // [R313] il2cpp_class_get_type(0) 在 UnityFramework 中返回 klass+0x20 = 0x20
+    // （Il2CppClass::type 字段偏移），CPS<T>::NativeClassPtr==0 时 MethodInfoStoreGeneric_*
+    // 的 cctor 把该假句柄传进 internal_from_handle，R127 直调 il2cpp_type_get_object(0x20)
+    // 读 Il2CppType::attrs 触发 SIGSEGV（ldr w9,[x0,#8]，真机 ColorTabEnablePatch 栈铁证）。
+    // 入口加无符号下限守卫：handle < 0x1000 必为空类偏移/野句柄，直接返回 null，
+    // 让下游 R210 MakeGenericMethod-null guard 干净收尾；真实 Il2CppType* 恒在高地址数据段，
+    // 合法路径一字不动。幂等：识别入口既有守卫则跳过，已注入 R127 但无守卫则只补守卫。
+    static bool hasLowHandleGuard(MethodDefinition m)
+    {
+        var il = m.Body.Instructions;
+        return il.Count >= 6 &&
+               il[0].OpCode == OpCodes.Ldarg_0 &&
+               il[1].OpCode == OpCodes.Conv_U &&
+               il[2].OpCode == OpCodes.Ldc_I4 &&
+               (int)il[2].Operand == 0x1000 &&
+               il[3].OpCode == OpCodes.Conv_U &&
+               il[4].OpCode == OpCodes.Bge_Un_S;
+    }
+
+    static void insertLowHandleGuard(MethodDefinition m)
+    {
+        var il = m.Body.Instructions;
+        var ilp = m.Body.GetILProcessor();
+        var origFirst = il[0];
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Ldarg_0));
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Conv_U));
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Ldc_I4, 0x1000));
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Conv_U));
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Bge_Un_S, origFirst));
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Ldnull));
+        ilp.InsertBefore(origFirst, ilp.Create(OpCodes.Ret));
+    }
+
     static int patchInternalFromHandle(ModuleDefinition mod, MethodDefinition m)
     {
         bool done = m.Body.Instructions.Any(i => i.OpCode == OpCodes.Call &&
             i.Operand is MethodReference mr && mr.Name == "il2cpp_type_get_object");
-        if (done) { Console.WriteLine("[R127] internal_from_handle 已注入，跳过"); return 0; }
+        if (done)
+        {
+            if (hasLowHandleGuard(m)) { Console.WriteLine("[R313] internal_from_handle 入参守卫已存在，跳过"); return 0; }
+            insertLowHandleGuard(m);
+            string why0 = verifyStack(m);
+            if (why0 != null) { Console.Error.WriteLine($"[R313] ✗ 入参守卫 IL 栈校验失败: {why0}"); return 6; }
+            Console.WriteLine("[R313] ✓ internal_from_handle 补入参 <0x1000 守卫");
+            return 0;
+        }
 
         MethodReference getObj = findIl2cppType(null, mod, "il2cpp_type_get_object");
         if (getObj == null)
@@ -163,7 +204,15 @@ class Program
         var ilp = body.GetILProcessor();
         var ret = ilp.Create(OpCodes.Ret);
         var ok = ilp.Create(OpCodes.Call, poolGet);
+        var origFirst = ilp.Create(OpCodes.Ldarg_0);
         ilp.Append(ilp.Create(OpCodes.Ldarg_0));
+        ilp.Append(ilp.Create(OpCodes.Conv_U));
+        ilp.Append(ilp.Create(OpCodes.Ldc_I4, 0x1000));
+        ilp.Append(ilp.Create(OpCodes.Conv_U));
+        ilp.Append(ilp.Create(OpCodes.Bge_Un_S, origFirst));
+        ilp.Append(ilp.Create(OpCodes.Ldnull));
+        ilp.Append(ilp.Create(OpCodes.Ret));
+        ilp.Append(origFirst);
         ilp.Append(ilp.Create(OpCodes.Call, getObj));   // [IntPtr obj]
         ilp.Append(ilp.Create(OpCodes.Dup));            // [obj, obj]
         ilp.Append(ilp.Create(OpCodes.Brtrue_S, ok));   // 消费一个判断 -> [obj]
@@ -175,7 +224,7 @@ class Program
 
         string why = verifyStack(m);
         if (why != null) { Console.Error.WriteLine($"[R127] ✗ internal_from_handle IL 栈校验失败: {why}"); return 6; }
-        Console.WriteLine("[R127] ✓ internal_from_handle → il2cpp_type_get_object（dup+brtrue 栈平衡）");
+        Console.WriteLine("[R127+R313] ✓ internal_from_handle 入参下限守卫 + il2cpp_type_get_object（栈平衡）");
         return 0;
     }
 
