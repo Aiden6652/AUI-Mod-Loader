@@ -1145,6 +1145,23 @@ else
   echo "   [R314] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
 fi
 
+# [R317] R315 真机：进游戏后点玩家/颜色标签交互极卡，NebulaPlayerTab..cctor
+#   反复抛 InvalidProgramException (CreateInvoker 生成的动态方法 IL_0035: calli)，
+#   并连锁 ColorTabEnablePatch/Prefix 的 MakeGenericMethod IL2CPP 异常。
+#   根因：TrampolineHelpers.NativeType 对 Byte&/Boolean& 返回 <T>&，CreateInvoker
+#   生成 `ldobj <T>&` + calli 含 byref 参数，iOS Mono JIT 校验器拒收（本地 Mono
+#   实测 "Cannot get TypeToken for a ByRef type" 复现）。
+#   真修：只在 CreateInvoker 内把 byref 参数统一按 IntPtr 传递（语义等价、
+#   IL 合法），不动 NativeType 本体与其它调用点；幂等、零跳过、不改模组/IPA/PC。
+if command -v dotnet >/dev/null 2>&1 && [ -n "${BEPINEX_CORE_DIR:-}" ] && \
+   [ -f "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll" ]; then
+  D317_PROJ="$ROOT/../../tools/patch_r317/patch_r317.csproj"
+  run_patch "R317" "$D317_PROJ" "   [R317] CreateInvoker byref 参数按 IntPtr 传递，修复标签交互 InvalidProgramException（幂等）..." \
+    "$BEPINEX_CORE_DIR/Il2CppInterop.Runtime.dll"
+else
+  echo "   [R317] ✗ 缺 dotnet 或 BEPINEX_CORE_DIR，拒绝产出" >&2; exit 1
+fi
+
 # [R290] R289 真机完整堆栈定死 CoLoadNebula 首帧 NRE 在
 #   Nebula.Utilities.UnityHelper.CreateObject -> IL_0018 Transform::SetParent，
 #   唯一可能 = UnityEngine.GameObject::get_transform() 返回 null（interop 内
