@@ -1139,7 +1139,7 @@ if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
    [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
   D290_PROJ="$ROOT/../../tools/patch_r290/patch_r290.csproj"
-  run_patch "R290" "$D290_PROJ" "   [R290] GameObject 原生桥按名重解析兜底 + [R290] 指针打点（幂等）..." \
+  run_patch "R290" "$D290_PROJ" "   [R290/R311] GameObject 原生桥按名重解析兜底（关闭指针打点，幂等）..." \
     "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
     "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
 else
@@ -1165,7 +1165,7 @@ if command -v dotnet >/dev/null 2>&1 && \
    [ -f "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" ] && \
    [ -f "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll" ]; then
   D291_PROJ="$ROOT/../../tools/patch_r291/patch_r291.csproj"
-  run_patch "R294" "$D291_PROJ" "   [R294/R295] GameObject/Object 按名重解析兜底 + 宿主指针诊断（幂等）..." \
+  run_patch "R294" "$D291_PROJ" "   [R294/R295/R311] GameObject/Object 按名重解析兜底（关闭宿主指针诊断，幂等）..." \
     "$ROOT/prebuilt-interop/UnityEngine.CoreModule.dll" \
     "$ROOT/bepinex-core/Il2CppInterop.Runtime.dll"
 else

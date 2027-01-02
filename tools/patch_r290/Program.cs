@@ -130,10 +130,8 @@ class Program
             il.Create(OpCodes.Ldc_I4, paramCount),
             il.Create(OpCodes.Call, classGetMethodByName),
             il.Create(OpCodes.Stloc, tmp),
-            il.Create(OpCodes.Ldstr, TAG + " resolve " + nativeName + "="),
-            il.Create(OpCodes.Ldloc, tmp),
-            il.Create(OpCodes.Box, boxIntPtr),
-            il.Create(OpCodes.Call, wlObjObj),
+            il.Create(OpCodes.Ldstr, TAG + " resolve " + nativeName), /* [R311] 仅幂等锚点，不打点 */
+            il.Create(OpCodes.Pop),
             il.Create(OpCodes.Ldloc, tmp),
             keep
         };
@@ -188,21 +186,12 @@ class Program
             var ldsfld = ctor.Body.Instructions.First(i => i.OpCode == OpCodes.Ldsfld &&
                 i.Operand is FieldReference f && f.Name == "NativeMethodInfoPtr__ctor_Public_Void_String_0");
             InjectResolve(il, ldsfld, ".ctor", 1, tmp);
-            // stloc.2 后打点 exc（0=无异常）
+            /* [R311] 关闭 Console.WriteLine 指针/exc 探针，仅留幂等锚点 */
             var stExc = ctor.Body.Instructions.First(i => i.OpCode == OpCodes.Stloc_2);
-            var p = new[]
-            {
-                il.Create(OpCodes.Ldstr, TAG + " GameObject..ctor ptr="),
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Call, getPointer),
-                il.Create(OpCodes.Box, boxIntPtr),
-                il.Create(OpCodes.Call, wlObjObj),
-                il.Create(OpCodes.Ldstr, TAG + " GameObject..ctor exc="),
-                il.Create(OpCodes.Ldloc_2),
-                il.Create(OpCodes.Box, boxIntPtr),
-                il.Create(OpCodes.Call, wlObjObj)
-            };
-            InsertSeq(il, stExc.Next, p);
+            InsertSeq(il, stExc.Next, new[] {
+                il.Create(OpCodes.Ldstr, TAG + " GameObject..ctor"),
+                il.Create(OpCodes.Pop)
+            });
         }
         else Console.WriteLine(TAG + " ctor 已插过（幂等）");
 
@@ -223,8 +212,8 @@ class Program
             {
                 il.Create(OpCodes.Ldloc_2),
                 il.Create(OpCodes.Brtrue, skip),
-                il.Create(OpCodes.Ldstr, TAG + " get_transform invoke=0, 按名重试"),
-                il.Create(OpCodes.Call, wlStr),
+                il.Create(OpCodes.Ldstr, TAG + " get_transform retry"), /* [R311] 幂等锚点，不打点 */
+                il.Create(OpCodes.Pop),
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Call, getPointer),
                 il.Create(OpCodes.Call, objGetClass),
@@ -239,11 +228,7 @@ class Program
                 il.Create(OpCodes.Ldloca_S, getTr.Body.Variables[0]), // V_0 = exc
                 il.Create(OpCodes.Call, runtimeInvoke),
                 il.Create(OpCodes.Stloc_2),
-                skip,
-                il.Create(OpCodes.Ldstr, TAG + " get_transform ptr="),
-                il.Create(OpCodes.Ldloc_2),
-                il.Create(OpCodes.Box, boxIntPtr),
-                il.Create(OpCodes.Call, wlObjObj)
+                skip
             };
             InsertSeq(il, stRet.Next, retry);
             Console.WriteLine(TAG + " + get_transform 返回 0 时按名重解析重试（栈 0->0）");

@@ -5232,49 +5232,30 @@ const void *nebula_method_resolve(const void *method)
     static fn_get_decl p_decl = NULL;
     static fn_get_argc p_argc = NULL;
     static fn_by_name p_byname = NULL;
-    static int resolved = 0, op_diag = 0;
+    static int resolved = 0;
     if (!resolved) {
         p_name   = (fn_get_name)dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
         p_decl   = (fn_get_decl)dlsym(RTLD_DEFAULT, "il2cpp_method_get_declaring_type");
         p_argc   = (fn_get_argc)dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
         p_byname = (fn_by_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
         resolved = 1;
-        hlog("[R298] il2cpp 符号: get_name=%p get_decl=%p get_argc=%p by_name=%p\n",
-             (void *)p_name, (void *)p_decl, (void *)p_argc, (void *)p_byname);
     }
 
     const void *mp0 = *(const void * const *)((const char *)method + 0);
-    const void *mp8 = *(const void * const *)((const char *)method + 8);
     int mp0_ok = nebula_code_ok(mp0);
+    if (mp0_ok) return method;                   /* 正常路径：与 PC 完全一致，[R311] 零探针调用 */
 
+    /* [R311] 只在确实需要重绑定时才查符号，探针 hlog 全部关闭，真修逻辑不变 */
     const char *name = p_name ? p_name(method) : NULL;
     const void *klass = p_decl ? p_decl(method) : NULL;
     int argc = p_argc ? p_argc(method) : -1;
-
-    if (!op_diag && name && (strcmp(name, "op_Inequality") == 0 || strcmp(name, "op_Equality") == 0
-                             || strcmp(name, "get_transform") == 0)) {
-        const void *f = (klass && p_byname && argc >= 0) ? p_byname(klass, name, argc) : NULL;
-        const void *f0 = (f && nebula_method_readable(f))
-            ? *(const void * const *)((const char *)f + 0) : NULL;
-        hlog("[R298] 真值 %s argc=%d klass=%p method=%p mp0=%p mp0ok=%d mp8=%p byname=%p fmp0=%p\n",
-             name, argc, klass, method, mp0, mp0_ok, mp8, f, f0);
-        op_diag = 1;
-    }
-
-    if (mp0_ok) return method;                   /* 正常路径：与 PC 完全一致 */
 
     if (name && klass && argc >= 0 && p_byname) {
         const void *fix = p_byname(klass, name, argc);
         if (fix && fix != method && nebula_method_readable(fix)) {
             const void *fmp0 = *(const void * const *)((const char *)fix + 0);
-            if (nebula_code_ok(fmp0)) {
-                hlog("[R298] rebind %s argc=%d: %p(mp0=%p) -> %p(mp0=%p)\n",
-                     name, argc, method, mp0, fix, fmp0);
-                return fix;
-            }
+            if (nebula_code_ok(fmp0)) return fix;
         }
-        hlog("[R298] rebind 失败 %s argc=%d orig=%p mp0=%p fix=%p\n",
-             name, argc, method, mp0, fix);
     }
     return method;                               /* 无更好候选：保持原样，零退化 */
 }
@@ -5284,38 +5265,18 @@ const void *nebula_method_resolve(const void *method)
    格式化成空串（打点行只剩 "ptr="），故诊断改由宿主导出函数完成。
    只读 method+0（IL2CPP MethodInfo::methodPointer，见 hook.c:96）与 +8（invoker），
    且仅在页可读时读取，零解引用野指针。 */
+/* [R311] 保留导出符号以兼容历史 interop 引用，但探针完全关闭：
+   不读 method 指针、不查页权限、不写日志，零副作用。 */
 __attribute__((visibility("default")))
 void nebula_diag_p(const char *tag, const void *p)
 {
-    hlog("[R291] %s=%p\n", tag ? tag : "?", p);
+    (void)tag; (void)p;
 }
 
 __attribute__((visibility("default")))
 void nebula_diag_m(const char *tag, const void *method, const void *obj)
 {
-    int readable = nebula_method_readable(method);
-    const void *mp = NULL, *inv = NULL;
-    if (readable && method) {
-        mp = *(const void * const *)((const char *)method + 0);
-        inv = *(const void * const *)((const char *)method + 8);
-    }
-    int prot = -1, maxp = -1, share = -1;
-    if (method) {
-        long ps = nebula_ps();
-        vm_address_t page = (vm_address_t)(uintptr_t)method & ~((vm_address_t)ps - 1);
-        vm_address_t a = page;
-        vm_size_t sz = 0;
-        vm_region_basic_info_data_64_t bi;
-        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t mo = MACH_PORT_NULL;
-        if (vm_region_64(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
-                         (vm_region_info_t)&bi, &cnt, &mo) == KERN_SUCCESS &&
-            a <= page && page < a + sz) {
-            prot = bi.protection; maxp = bi.max_protection; share = bi.shared;
-        }
-    }
-    hlog("[R298] %s method=%p readable=%d methodPointer=%p invoker=%p pageProt=%d pageMax=%d share=%d obj=%p\n",
-         tag ? tag : "?", method, readable, mp, inv, prot, maxp, share, obj);
+    (void)tag; (void)method; (void)obj;
 }
 
 static int nebula_is_tramp(uintptr_t base) {

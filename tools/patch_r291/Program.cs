@@ -15,7 +15,7 @@ class Program
 {
     const string TAG = "[R294]";
     const string TAG295 = "[R295]";
-    static MethodReference diagM, getPointer, methodReadable, objGetClass, classGetMethodByName;
+    static MethodReference getPointer, methodReadable, objGetClass, classGetMethodByName;
     static TypeReference tIntPtr;
     static FieldReference nativeClassField;
 
@@ -158,23 +158,15 @@ class Program
              : il.Create(OpCodes.Ldc_I4, argc));
         seq.Add(il.Create(OpCodes.Call, classGetMethodByName));
         seq.Add(il.Create(OpCodes.Stloc, vFix));
+        /* [R311] 关闭诊断探针：仅保留幂等锚点字符串，不再调用 nebula_diag_m */
         seq.Add(il.Create(OpCodes.Ldstr, tagByname));
-        seq.Add(il.Create(OpCodes.Ldloc, vFix));
-        seq.AddRange(objSeq(il));
-        seq.Add(il.Create(OpCodes.Call, diagM));
+        seq.Add(il.Create(OpCodes.Pop));
         seq.Add(il.Create(OpCodes.Ldsfld, baked));
         seq.Add(il.Create(OpCodes.Call, methodReadable));
         seq.Add(il.Create(OpCodes.Brtrue, keep));
         seq.Add(il.Create(OpCodes.Ldloc, vFix));
         seq.Add(il.Create(OpCodes.Stsfld, baked));
         seq.Add(keep);
-        if (tagMethod != null)
-        {
-            seq.Add(il.Create(OpCodes.Ldstr, tagMethod));
-            seq.Add(il.Create(OpCodes.Ldsfld, baked));
-            seq.AddRange(objSeq(il));
-            seq.Add(il.Create(OpCodes.Call, diagM));
-        }
         InsertBefore(il, anchor, seq.ToArray());
     }
 
@@ -193,8 +185,7 @@ class Program
         var go = core.GetTypes().FirstOrDefault(t => t.FullName == "UnityEngine.GameObject");
         if (go == null) { Console.Error.WriteLine(TAG + " x 找不到 UnityEngine.GameObject"); return 4; }
 
-        diagM = AddPInvoke(core, go, "nebula_diag_m", core.TypeSystem.Void,
-                           core.TypeSystem.String, tIntPtr, tIntPtr);
+        /* [R311] 不再注入 nebula_diag_m 诊断 P/Invoke */
         methodReadable = AddPInvoke(core, go, "nebula_method_readable", core.TypeSystem.Int32, tIntPtr);
 
         // 复用模块已有 IIR scope（0.0.0.0），避免跨程序集版本冲突
