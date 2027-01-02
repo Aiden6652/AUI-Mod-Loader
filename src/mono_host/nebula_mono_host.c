@@ -3270,6 +3270,59 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        不碰 AOT/模组/IPA。仅认 x17==PC + PC全0/不可读 + LR 可执行且命中 UnityFramework
        + LR-4 是合法 bl 且 target 可执行（dladdr 命中 UnityFramework），绝不误伤真实
        W^X 窗口（PC 处是合法指令，不会全0）。 */
+    /* [R316] 概率性早崩真修：合法 JIT W^X 写窗口取指 fault 交还 R220/R251/R261 自愈
+       R315 真机两处 fault 一字不差地证明：PC 页 prot=0x3(RW,X=0) max=0x7(RWX)
+       share=0 size=0x10000/0x40000，PC_CTX 是完整合法 arm64 函数序言
+       (stp x29,x30,[sp,#-16]!; mov x29,sp; stp x19,x20,[sp,#16]; ...)，
+       x16/x17==PC 只是 mono JIT 经 blr x16 / br x17 间接跳进刚编译好的目标页，
+       恰撞 mono 进程级 W^X 写窗口尚未翻回 R-X。第二次 R287 spin 5s 超时后
+       落入 R270「坏跳转等价重定向/退回LR」，把 JIT 执行流改到 LR-4 解出的
+       无关地址，没到 Loading Assets 即概率性崩。
+       判据（全满足才短路，与 R220 页特征完全一致，零误伤坏桩/签名页/栈页）：
+         ① SIGBUS/SIGSEGV 且 si_addr(fa) 与 PC 同页 = 取指 fault；
+         ② 页 shared<=1，当前 prot 含 W 且无 X、max 含 W|X（mono JIT 代码窗口；
+            排除 __TEXT 签名页 max=0x5/share=2 与纯数据页 max=0x3 无 X）；
+         ③ PC 处 4 字节可读且是合法 arm64 指令（非 0 / 非 UDF）；
+         ④ PC 与 SP 不同页（排除 R234 栈页坏跳转）。
+       命中一律跳过 R270 坏跳转重定向与退回 LR，直接落入下方 R220/R261
+       「等 mono 关窗 + 原地重跑」路径：零重定向、零跳过、零伪造、与 PC 逐指令一致。 */
+    int r316_skip_r270 = 0;
+#ifdef __arm64__
+    if ((sig == SIGBUS || sig == SIGSEGV) && si && fa && ucv) {
+        ucontext_t *uc316 = (ucontext_t *)ucv;
+        uintptr_t pc316 = (uintptr_t)uc316->uc_mcontext->__ss.__pc;
+        uintptr_t sp316 = (uintptr_t)uc316->uc_mcontext->__ss.__sp;
+        long ps316 = sysconf(_SC_PAGESIZE);
+        if (ps316 <= 0) ps316 = 16384;
+        uintptr_t pg316 = (uintptr_t)(fa & ~((uintptr_t)ps316 - 1));
+        if (pc316 && pg316 == (pc316 & ~((uintptr_t)ps316 - 1)) &&
+            (sp316 & ~((uintptr_t)ps316 - 1)) != pg316) {
+            vm_address_t a316 = (vm_address_t)pg316;
+            vm_size_t s316 = 0;
+            vm_region_basic_info_data_64_t b316;
+            mach_msg_type_number_t c316 = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t o316 = MACH_PORT_NULL;
+            memset(&b316, 0, sizeof(b316));
+            if (vm_region_64(mach_task_self(), &a316, &s316,
+                    VM_REGION_BASIC_INFO_64, (vm_region_info_t)&b316,
+                    &c316, &o316) == KERN_SUCCESS &&
+                pg316 >= a316 && pg316 < a316 + s316 &&
+                b316.shared <= 1 &&
+                (b316.max_protection & VM_PROT_EXECUTE) &&
+                (b316.max_protection & VM_PROT_WRITE) &&
+                (b316.protection & VM_PROT_WRITE) &&
+                !(b316.protection & VM_PROT_EXECUTE) &&
+                (b316.protection & VM_PROT_READ)) {
+                uint32_t ins316 = 0;
+                mach_msg_type_number_t rd316 = 0;
+                if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc316, 4,
+                        (vm_address_t)&ins316, &rd316) == KERN_SUCCESS &&
+                    rd316 == 4 && ins316 != 0u && ((ins316 >> 16) != 0u))
+                    r316_skip_r270 = 1;
+            }
+        }
+    }
+#endif
 #ifdef __arm64__
     /* [R270] 坏跳转总处置（统一总入口，覆盖 R253/R255/R260/R265/R267/R269 全部漏网维度）
        真机 R268 铁证：同一条 AOT bl (lr=0x118bc2a2c / lr-4=0x94011ea4 /
@@ -3291,9 +3344,10 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
             image 名，覆盖 mono JIT / 其他动态库里的真实目标）；
          6) target 页瞬时不可执行时先 spin 512x100us 等 W^X 窗口关闭再复查，
             仍失败才退回 LR，绝不无条件跳过 AOT 函数污染 x0/x19 状态。
-       护栏：合法 mono JIT W^X 取指 fault 的 PC 是当前 JIT 指令，x16/x17
-       不可能恰好等于 PC；且需上述 PC 异常证据或已确认对，零误伤。 */
-    if (ucv) {
+       护栏：R315 真机证伪旧假设——mono JIT 经 blr x16 / br x17 间接跳转时
+       x16/x17 恰恰等于 PC，故合法 JIT W^X 取指 fault 由上方 [R316] 短路
+       优先交还 R220/R261 原地重跑；本块只处理真坏跳转，零误伤。 */
+    if (ucv && !r316_skip_r270) {
         ucontext_t *uc270 = (ucontext_t *)ucv;
         uintptr_t pc270 = (uintptr_t)uc270->uc_mcontext->__ss.__pc;
         uintptr_t lr270 = (uintptr_t)uc270->uc_mcontext->__ss.__lr;
@@ -6633,6 +6687,15 @@ static void *boot_thread_impl(void *arg) {
              " 无更好候选保持原样不引入退化。首次遇 op_Inequality/op_Equality/\n"
              " get_transform 打 [R298] 真值(mp0/mp0ok/mp8/byname/fmp0)，nebula_diag_m\n"
              " 同步打印 +0/+8。零跳过零伪造、不改不替换 UnityFramework、与 PC 联机一致。\n");
+        hlog("[host][R316] ===== 概率性早崩真修：合法 JIT W^X 取指 fault 交还 R261 原地重跑 =====\n"
+             " R315 真机两处 fault 完全一致：PC 页 prot=0x3(RW,X=0) max=0x7 share=0，\n"
+             " PC_CTX 是合法 arm64 函数序言，x16/x17==PC 仅因 mono JIT 经 blr x16/\n"
+             " br x17 间接跳进刚编译好的代码页，撞上进程级 W^X 写窗口未关；\n"
+             " 第二次 R287 spin 5s 超时后落入 R270 坏跳转重定向/退回 LR，\n"
+             " 把 JIT 执行流改到 LR-4 解出的无关地址，没到 Loading Assets 即崩。\n"
+             " R316 在 R270 入口前识别该特征（取指 fault + shared<=1 + prot W无X\n"
+             " + max W|X + PC 处合法指令 + PC/SP 不同页），短路跳过坏跳转重定向，\n"
+             " 直接走 R220/R261 等关窗 + 原地重跑：零重定向、零跳过、零伪造、PC 一致。\n");
         hlog("[host][R299] ===== 根因真修：R197 SKIP UnityEngine.Object cctor 致 NativeMethodInfoPtr_* 全 0 =====\n"
              " 真机日志 5895-5896：[R197] SKIP bad-chain cctor UnityEngine.Object\n"
              " (放行会 R195 活锁) -> Il2CppClassPointerStore<UnityEngine.Object>.NativeClassPtr=0\n"
