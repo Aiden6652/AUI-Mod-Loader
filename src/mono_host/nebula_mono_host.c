@@ -3474,15 +3474,36 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                         if (confirmed270 && hits270 <= 2) {
                             uint32_t t0_273 = *(volatile uint32_t *)target270;
                             uint32_t t1_273 = *(volatile uint32_t *)(target270 + 4);
-                            int stub_273 = (t1_273 == 0xd61f0220u) &&
-                                (t0_273 & 0x7f800000u) == 0x11000000u &&
-                                (((t0_273 >> 5) & 0x1fu) == 17u) &&
-                                ((t0_273 & 0x1fu) == 17u);
-                            if (stub_273 && bl270 == 0x94011ea4u) {
-                                /* 只认这一条已反汇编核对的 bl + stub 组合，handler 内
-                                   不做任何文件 I/O / malloc，避免持锁线程重入死锁 */
-                                uint32_t orig0_273 = 0xa9be4ff4u; /* stp x20,x19,[sp,#-0x20]! */
-                                uint32_t orig1_273 = 0xa9017bfdu; /* stp x29,x30,[sp,#0x10] */
+                            /* [R308] 放宽 stub 识别：add/adrp x16|x17 + br x16|x17。
+                               按 LR-4 的 bl 唯一索引 IPA 原字节恢复表，只认逐字节
+                               核对过的组合，handler 内零文件 I/O / 零 malloc。 */
+                            int rn_273 = ((t1_273 & 0xfc1fffffu) == 0xd61f0000u)
+                                ? (int)((t1_273 >> 5) & 0x1fu) : -1;
+                            int stub_273 = rn_273 >= 0 &&
+                                (((t0_273 & 0x7f800000u) == 0x11000000u) ||
+                                 ((t0_273 & 0x9f000000u) == 0x90000000u)) &&
+                                (((t0_273 >> 5) & 0x1fu) == (uint32_t)rn_273) &&
+                                ((t0_273 & 0x1fu) == (uint32_t)rn_273);
+                            uint32_t orig4_276 = 0, orig0_273 = 0, orig1_273 = 0,
+                                     orig2_274 = 0, orig3_274 = 0;
+                            int known_308 = 1;
+                            if (bl270 == 0x94011ea4u) {
+                                /* IPA __TEXT,__text 0x1a8e4b4 起 20 字节 */
+                                orig4_276 = 0x17ffce4bu; /* b 0x1a81de0 */
+                                orig0_273 = 0xa9be4ff4u; /* stp x20,x19,[sp,#-0x20]! */
+                                orig1_273 = 0xa9017bfdu; /* stp x29,x30,[sp,#0x10] */
+                                orig2_274 = 0x910043fdu; /* add x29,sp,#0x10 */
+                                orig3_274 = 0xaa0003f3u; /* mov x19,x0 */
+                            } else if (bl270 == 0x9408a275u) {
+                                /* [R308] IPA __TEXT,__text 0x1eb7e20 起 20 字节
+                                   （slide=0x11570c000，bl 指向 0x1175c3e24） */
+                                orig4_276 = 0xd65f03c0u; /* ret */
+                                orig0_273 = 0x52800000u; /* mov w0,#0 */
+                                orig1_273 = 0xd65f03c0u; /* ret */
+                                orig2_274 = 0xd10183ffu; /* sub sp,sp,#0x60 */
+                                orig3_274 = 0xa90357f6u; /* stp x22,x23,[sp,#0x30] */
+                            } else known_308 = 0;
+                            if (stub_273 && known_308) {
                                 const char *src_273 = "ipa-verified";
                                 {
                                     long ps273 = nebula_ps();
@@ -3511,10 +3532,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                         uint32_t pre4_274 = *(volatile uint32_t *)(target270 - 4);
                                         int adrp17_276 =
                                             ((pre4_274 & 0x9f00001fu) == 0x90000011u);
-                                        uint32_t orig4_276 = 0x17ffce4bu; /* b 0x1a81de0 */
                                         uint32_t old2_274 = w273[2], old3_274 = w273[3];
-                                        uint32_t orig2_274 = 0x910043fdu; /* add x29,sp,#0x10 */
-                                        uint32_t orig3_274 = 0xaa0003f3u; /* mov x19,x0 */
                                         if (adrp17_276) w273[-1] = orig4_276;
                                         if (old2_274 != orig2_274) w273[2] = orig2_274;
                                         if (old3_274 != orig3_274) w273[3] = orig3_274;
@@ -3535,12 +3553,13 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                         g_r274_restored = 1;
                                         if (g_logfp) {
                                             fprintf(g_logfp,
-                                                "[R276] 恢复 target 完整 20 字节 AOT 原指令 "
-                                                "target=0x%lx pre4=%08x(adrp17=%d) "
+                                                "[R308] 恢复 target 完整 20 字节 AOT 原指令 "
+                                                "target=0x%lx bl=%08x pre4=%08x(adrp17=%d) "
                                                 "bad=%08x/%08x/%08x/%08x -> "
                                                 "orig4=%08x orig=%08x/%08x/%08x/%08x "
                                                 "src=%s readback=%s hits=%d\n",
-                                                (unsigned long)target270, pre4_274, adrp17_276,
+                                                (unsigned long)target270, bl270,
+                                                pre4_274, adrp17_276,
                                                 t0_273, t1_273, old2_274, old3_274,
                                                 orig4_276,
                                                 orig0_273, orig1_273, orig2_274, orig3_274,
@@ -3550,20 +3569,65 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
                                     }
                                 }
                             }
+                            else if (hits270 == 2 && g_logfp) {
+                                /* [R308] 未识别坏桩/未知 bl：一次性现场取证，绝不盲写 AOT */
+                                fprintf(g_logfp,
+                                    "[R308] 坏桩现场 lr=0x%lx pc=0x%lx target=0x%lx "
+                                    "bl=%08x lr-4..=%08x/%08x/%08x/%08x "
+                                    "target..=%08x/%08x/%08x/%08x stub=%d known=%d\n",
+                                    (unsigned long)lr270, (unsigned long)pc270,
+                                    (unsigned long)target270, bl270,
+                                    *(volatile uint32_t *)(lr270 - 4),
+                                    *(volatile uint32_t *)lr270,
+                                    *(volatile uint32_t *)(lr270 + 4),
+                                    *(volatile uint32_t *)(lr270 + 8),
+                                    *(volatile uint32_t *)target270,
+                                    *(volatile uint32_t *)(target270 + 4),
+                                    *(volatile uint32_t *)(target270 + 8),
+                                    *(volatile uint32_t *)(target270 + 12),
+                                    stub_273, known_308);
+                                fflush(g_logfp);
+                            }
                         }
-                        /* [R287] 活锁熔断：同一 (LR,target) 确认对重定向 >= 8 次仍回到
-                           同一 RW/X=0 页，即为 JIT 跳板自循环（R286 hits=1024/2048），
-                           继续重定向只会卡死协程调度。此时不再改 PC，也不退回 LR
-                           （零跳过），仅记录一次并让原指令原地重试。 */
+                        /* [R287/R308] 活锁熔断：同一 (LR,target) 确认对重定向 >= 8 次仍回到
+                           同一页，即为 JIT 跳板自循环（R286 hits=1024/2048）。
+                           [R308] R307 真机 296MB / 222896 次死循环铁证：PC=0xab055222
+                           本身未映射，vm_region_64 返回的 max=0x5 属于别的区域，
+                           旧判据误以为 PC 页可 X 而「原地重试」，必然立刻再 fault。
+                           只有 PC 确实落在可执行映射内才允许原地重试（零跳过）；
+                           PC 未映射/无 X 时带现场主动中止，绝不无限刷日志。 */
                         if (confirmed270 && hits270 >= 8 &&
                             (bpc270.max_protection & VM_PROT_EXECUTE)) {
                             if (hits270 == 8 && g_logfp) {
                                 fprintf(g_logfp,
                                     "[R287] JIT W^X 活锁熔断 lr=0x%lx target=0x%lx hits=%d "
-                                    "PC=0x%lx 原地重试(不重定向/不跳过)\n",
+                                    "PC=0x%lx pc_region_ok=%d pc_prot=%x\n",
                                     (unsigned long)lr270, (unsigned long)target270,
-                                    hits270, (unsigned long)pc270);
+                                    hits270, (unsigned long)pc270,
+                                    pc_region_ok270, (unsigned int)bpc270.protection);
                                 fflush(g_logfp);
+                            }
+                            if (!pc_region_ok270 ||
+                                !(bpc270.protection & VM_PROT_EXECUTE)) {
+                                if (g_logfp) {
+                                    fprintf(g_logfp,
+                                        "[R308] 熔断中止：PC=0x%lx 不在可执行映射内 "
+                                        "lr=0x%lx target=0x%lx bl=%08x "
+                                        "lr-4..=%08x/%08x/%08x/%08x "
+                                        "target..=%08x/%08x/%08x/%08x\n",
+                                        (unsigned long)pc270, (unsigned long)lr270,
+                                        (unsigned long)target270, bl270,
+                                        *(volatile uint32_t *)(lr270 - 4),
+                                        *(volatile uint32_t *)lr270,
+                                        *(volatile uint32_t *)(lr270 + 4),
+                                        *(volatile uint32_t *)(lr270 + 8),
+                                        *(volatile uint32_t *)target270,
+                                        *(volatile uint32_t *)(target270 + 4),
+                                        *(volatile uint32_t *)(target270 + 8),
+                                        *(volatile uint32_t *)(target270 + 12));
+                                    fflush(g_logfp);
+                                }
+                                abort();
                             }
                             return;
                         }
