@@ -7207,6 +7207,86 @@ static void nebula_prewarm_jit(void) {
  * 打印 stage / patch 序号 / 进度静止时长：seq 持续变 = 加载中；心跳仍在但 seq
  * 8s 不动 = 卡死，且直接给出卡在哪个 stage、第几个 patch。一次真机即可定性。
  * ========================================================================== */
+/* [R323] Execute 阶段进度静止 >=3s 时的一次性卡死现场抓拍 + 残留 W^X 页恢复。
+   动机：R322 真机 BUILD=4466c86 加载完 IceInEx.AssetBundleFix 1.4.0 后，
+   Loading [Immersion Audio Bridge] -> Registered mono type BridgeRunner 之后
+   主线程冻结(seq=5 静止)，r99b 闸门未解冻导致 Innersloth 动画完全没播；
+   默认 NEBULA_DIAG_PROFILE=0 轻量模式没有任何栈，无法定位是死锁还是 W^X 残留。
+   本函数只在静止时跑一次，全部走裸 mach syscall（不 attach mono、不碰 GC、
+   不取 dyld/malloc 锁、不碰 stdout），写 g_logfp 与崩溃转储互不干扰。
+   解卡只允许在 mono 写窗口已关闭时翻回 R-X，零跳过、零伪造、不打断活跃写窗口。 */
+static void neb_r323_hang_dump_and_recover(long el_ms)
+{
+    static int dumped = 0;
+    if (dumped) return;
+    dumped = 1;
+    if (g_logfp) {
+        neb_r283_snapshot_images();
+        fprintf(g_logfp, "[R323] 进度静止 %ldms：一次性抓全线程现场（轻量模式也抓）\n", el_ms);
+        thread_act_array_t ths = NULL;
+        mach_msg_type_number_t cnt = 0;
+        kern_return_t kr = task_threads(mach_task_self(), &ths, &cnt);
+        if (kr == KERN_SUCCESS) {
+            neb_r278_t0_pulse(1);
+            for (mach_msg_type_number_t i = 0; i < cnt; i++) {
+                arm_thread_state64_t st;
+                mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+                if (thread_get_state(ths[i], ARM_THREAD_STATE64,
+                                     (thread_state_t)&st, &c) != KERN_SUCCESS) continue;
+                /* t0(Unity 主线程) 打满 14 帧，其余只打 pc 与镜像归属 */
+                if (i == 0) {
+                    neb_r277_print_stack("R323-T0", 0, &st, 14);
+                } else {
+                    char pcs[160], lrs[160];
+                    neb_r283_addr((uintptr_t)st.__pc, pcs, sizeof(pcs));
+                    neb_r283_addr((uintptr_t)st.__lr, lrs, sizeof(lrs));
+                    fprintf(g_logfp,
+                        "[R323]   t%u pc=0x%llx lr=0x%llx x16=%lld pc=%s lr=%s\n",
+                        (unsigned)i, (unsigned long long)st.__pc,
+                        (unsigned long long)st.__lr, (long long)st.__x[16],
+                        pcs, lrs);
+                }
+            }
+            vm_deallocate(mach_task_self(), (vm_address_t)ths,
+                          cnt * sizeof(thread_act_t));
+            fflush(g_logfp);
+        } else {
+            fprintf(g_logfp, "[R323] task_threads 失败 kr=%d\n", (int)kr);
+            fflush(g_logfp);
+        }
+    }
+    /* mono 写窗口已关闭时，把仍停在 RW 无 X 的 JIT 别名原页翻回 R-X + 刷 icache。
+       窗口未关闭则一个页都不动（R261 铁律：绝不抢翻活跃写窗口）。 */
+    if (!nebula_mono_wx_window_open()) {
+        long ps = nebula_ps();
+        int fixed = 0;
+        for (int i = 0; i < g_nebula_alias_n; i++) {
+            vm_address_t a = (vm_address_t)g_nebula_alias[i].orig;
+            vm_size_t s = 0;
+            vm_region_basic_info_data_64_t b;
+            memset(&b, 0, sizeof(b));
+            mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t o = MACH_PORT_NULL;
+            if (vm_region_64(mach_task_self(), &a, &s, VM_REGION_BASIC_INFO_64,
+                             (vm_region_info_t)&b, &c, &o) != KERN_SUCCESS) continue;
+            if (b.protection == (VM_PROT_READ | VM_PROT_WRITE) &&
+                (b.max_protection & VM_PROT_EXECUTE)) {
+                if (vm_protect(mach_task_self(), (vm_address_t)g_nebula_alias[i].orig,
+                               (vm_size_t)ps, FALSE,
+                               VM_PROT_READ | VM_PROT_EXECUTE) == KERN_SUCCESS) {
+                    sys_icache_invalidate((void *)g_nebula_alias[i].orig, ps);
+                    fixed++;
+                    hlog("[R323] 恢复残留 W^X 页 @%p -> R-X",
+                         (void *)g_nebula_alias[i].orig);
+                }
+            }
+        }
+        hlog("[R323] 残留 W^X 页恢复完成 fixed=%d aliases=%d", fixed, g_nebula_alias_n);
+    } else {
+        hlog("[R323] mono 写窗口仍开着，跳过 W^X 恢复（不抢翻）");
+    }
+}
+
 static void *nebula_r97b_heartbeat_thread(void *arg) {
     (void)arg;
     struct timespec t0, now, last_progress;
@@ -7256,6 +7336,7 @@ static void *nebula_r97b_heartbeat_thread(void *arg) {
         if (stg >= 4 && seq > 0 && idle >= 3000) {
             printf("[r97b][hb] t+%ldms 进度静止 >=3s，心跳静音让出 stdout 给 mono 崩溃转储\n", el);
             fflush(stdout);
+            neb_r323_hang_dump_and_recover(el);
             return NULL;
         }
         printf("[r97b][hb] t+%ldms stage=%d(%s) seq=%u ok=%u down=%u "
