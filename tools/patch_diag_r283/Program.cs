@@ -32,31 +32,18 @@ class Program
     // [R284] 修 R283 非法 IL：Console.WriteLine(string) 返回 void，
     // ldstr(+1) + call void(-1) 净栈深已是 0，绝不能多插 pop（R127 同族错误）。
     // 入口栈空 -> 出口栈空。
+    // [R321] R318 真机：加载链已通，但本诊断插桩的 MoveNext ENTER/RET 每次协程
+    // 调度打 3 行 Console.WriteLine，单次运行刷出 11434 行，交互时主线程被
+    // 日志 I/O 拖死。关闭全部纯日志诊断打点，保留 [R288] NebulaPump 逐帧泵
+    // （加载链依赖它，行为零改变）。构建均从 git 干净 DLL 起步，不留旧打点。
     static void InjectEntry(ILProcessor il, string label)
     {
-        var first = il.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Ldstr, TAG + " " + label));
-        il.InsertBefore(first, il.Create(OpCodes.Call, writeLine));
-        Console.WriteLine("[R284] + 入口 " + label + "（栈中立 0->0，无 pop）");
+        Console.WriteLine("[R321] 已关闭诊断日志打点: " + label);
     }
 
-    // MoveNext 的 ret 前：栈顶是 bool。dup(+1) + brtrue(-1) 留下原 bool，
-    // 两分支各 ldstr(+1) + call void(-1) 后栈仍为原 bool，出口栈不变。
     static void InjectRetBool(ILProcessor il)
     {
-        var ret = il.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
-        var nopEnd = il.Create(OpCodes.Nop);
-        var dup = il.Create(OpCodes.Dup);
-        var brTrue = il.Create(OpCodes.Brtrue, nopEnd);
-        var ld0 = il.Create(OpCodes.Ldstr, TAG + " MoveNext RET=0");
-        var wl0 = il.Create(OpCodes.Call, writeLine);
-        var brEnd = il.Create(OpCodes.Br, nopEnd);
-        var ld1 = il.Create(OpCodes.Ldstr, TAG + " MoveNext RET=1");
-        var wl1 = il.Create(OpCodes.Call, writeLine);
-        brTrue.Operand = ld1;
-        foreach (var x in new[] { dup, brTrue, ld0, wl0, brEnd, ld1, wl1, nopEnd })
-            il.InsertBefore(ret, x);
-        Console.WriteLine("[R284] + MoveNext RET=1/0（栈中立 bool->bool，无 pop）");
+        Console.WriteLine("[R321] 已关闭诊断日志打点: MoveNext RET");
     }
 
     static void VerifyStack(MethodBody body)
