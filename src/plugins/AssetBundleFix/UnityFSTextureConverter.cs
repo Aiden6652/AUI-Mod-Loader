@@ -131,25 +131,17 @@ namespace IceInEx
             }
             if (addTotal <= 0 || resSize + addTotal > int.MaxValue - 67108864) return null;
 
-            // 原 resS + 追加 RGBA32，逐纹理解码并就地回写 SerializedFile 定长字段
-            int newResLen = resSize + (int)addTotal;
-            byte[] newRes = new byte[newResLen];
-            Buffer.BlockCopy(bundle, resStart, newRes, 0, resSize);
-            int append = resSize;
-            foreach (TexFix315 t in fixes)
-            {
-                byte[] rgba = DecodeBC3(bundle, resStart + (int)t.StreamOffset, t.Width, t.Height);
-                if (rgba == null) return null;
-                Buffer.BlockCopy(rgba, 0, newRes, append, rgba.Length);
-                int b = t.FileStart;
-                WriteI32LE(bundle, b + t.FormatOff, FMT_RGBA32);
-                WriteI32LE(bundle, b + t.CompleteOff, rgba.Length);
-                WriteI64LE(bundle, b + t.OffsetOff, append);
-                WriteI32LE(bundle, b + t.SizeOff, rgba.Length);
-                append += rgba.Length;
-            }
+            // [R317] 直接一次分配最终 outBuf 并在其上解码/回写，
+            // 省掉原 newRes(约 348MB) 中间数组，显著降低 iOS 峰值内存。
+            // 精确还原原头长度：12 + 两条 cstr + 20 字节 size/cbs/ubs/flags
+            int hdrLen = 12;
+            hdrLen = SkipCstr(bundle, hdrLen);
+            hdrLen = SkipCstr(bundle, hdrLen);
+            hdrLen += 20;
+            int biDest = (hdrLen + 15) & ~15;
+            if (biOld == null || biOld.Length < 16) return null;
 
-            // 按原目录顺序重建数据区，重新计算各 dir 的 offset/size
+            int newResLen = resSize + (int)addTotal;
             long newTotal = 0;
             FsDir[] newDirs = new FsDir[dirs.Length];
             for (int i = 0; i < dirs.Length; i++)
@@ -159,13 +151,6 @@ namespace IceInEx
                 newDirs[i].size = (i == resIdx) ? newResLen : dirs[i].size;
                 newTotal += newDirs[i].size;
             }
-            // 精确还原原头长度：12 + 两条 cstr + 20 字节 size/cbs/ubs/flags
-            int hdrLen = 12;
-            hdrLen = SkipCstr(bundle, hdrLen);
-            hdrLen = SkipCstr(bundle, hdrLen);
-            hdrLen += 20;
-            int biDest = (hdrLen + 15) & ~15;
-            if (biOld == null || biOld.Length < 16) return null;
             byte[] biNew = BuildBlocksInfo(biOld, newTotal, newDirs);
             if (biNew == null) return null;
             int newDataStart = biDest + biNew.Length;
@@ -180,18 +165,30 @@ namespace IceInEx
             int flags = ReadI32BE(bundle, hdrLen - 4) & ~0x3F & ~0x80;
             WriteI32BE(outBuf, hdrLen - 4, flags);
             Buffer.BlockCopy(biNew, 0, outBuf, biDest, biNew.Length);
-            int dst = newDataStart;
+
+            // 先拷齐非 resS 目录（SerializedFile 副本落在 outBuf），再拷原 resS
             for (int i = 0; i < dirs.Length; i++)
             {
-                if (i == resIdx)
-                {
-                    Buffer.BlockCopy(newRes, 0, outBuf, dst, newResLen);
-                }
-                else
-                {
-                    Buffer.BlockCopy(bundle, dataStart + (int)dirs[i].offset, outBuf, dst, (int)dirs[i].size);
-                }
-                dst += (int)newDirs[i].size;
+                if (i == resIdx) continue;
+                Buffer.BlockCopy(bundle, dataStart + (int)dirs[i].offset, outBuf,
+                                 newDataStart + (int)newDirs[i].offset, (int)dirs[i].size);
+            }
+            int resDst = newDataStart + (int)newDirs[resIdx].offset;
+            Buffer.BlockCopy(bundle, resStart, outBuf, resDst, resSize);
+
+            // 逐纹理解码到 resS 尾部，并在 outBuf 的 SerializedFile 副本就地回写定长字段
+            int append = resSize;
+            foreach (TexFix315 t in fixes)
+            {
+                int rgbaLen = t.Width * t.Height * 4;
+                if (!DecodeBC3(bundle, resStart + (int)t.StreamOffset,
+                               outBuf, resDst + append, t.Width, t.Height)) return null;
+                int b = t.FileStart;
+                WriteI32LE(outBuf, b + t.FormatOff, FMT_RGBA32);
+                WriteI32LE(outBuf, b + t.CompleteOff, rgbaLen);
+                WriteI64LE(outBuf, b + t.OffsetOff, append);
+                WriteI32LE(outBuf, b + t.SizeOff, rgbaLen);
+                append += rgbaLen;
             }
             Log("[R315] BC3→RGBA32 转换完成：纹理=" + fixes.Count + "，resS " +
                 resSize + "→" + newResLen + " bytes，bundle " + bundle.Length + "→" + outBuf.Length);
@@ -415,11 +412,12 @@ namespace IceInEx
         }
 
         // 标准 BC3 / DXT5 解码：alpha 前 8 字节 + 48bit 索引，颜色后 8 字节 + 32bit 索引
-        private static byte[] DecodeBC3(byte[] src, int off, int w, int h)
+        // 直接写入目标数组，零每纹理临时缓冲
+        private static bool DecodeBC3(byte[] src, int off, byte[] dst, int dstOff, int w, int h)
         {
             int bw = (w + 3) / 4, bh = (h + 3) / 4;
-            if (off < 0 || off + bw * bh * 16 > src.Length) return null;
-            byte[] dst = new byte[w * h * 4];
+            if (off < 0 || off + bw * bh * 16 > src.Length) return false;
+            if (dstOff < 0 || dstOff + w * h * 4 > dst.Length) return false;
             int[] r = new int[4], g = new int[4], b = new int[4], a = new int[8];
             for (int by = 0; by < bh; by++)
             {
@@ -471,14 +469,14 @@ namespace IceInEx
                             int k = py * 4 + px;
                             int ci = (int)((cidx >> (2 * k)) & 3);
                             int ai = (int)((abits >> (3 * k)) & 7);
-                            int p = (yy * w + xx) * 4;
+                            int p = dstOff + (yy * w + xx) * 4;
                             dst[p] = (byte)r[ci]; dst[p + 1] = (byte)g[ci];
                             dst[p + 2] = (byte)b[ci]; dst[p + 3] = (byte)a[ai];
                         }
                     }
                 }
             }
-            return dst;
+            return true;
         }
 
         private static int Align4(int p) { return (p + 3) & ~3; }
