@@ -3061,9 +3061,14 @@ static long nebula_ps(void);
 static uintptr_t nebula_jit_alias_base(uintptr_t base);
 static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
 {
-    /* 递归哨兵：mono handler 内部 double-fault 会二次进入本函数；第二次直接
-       转发默认处置，避免取证环节在已损坏的页上再次 vm_region 卡死。 */
-    static volatile sig_atomic_t r158_in = 0;
+    /* 递归哨兵：只拦【同线程】handler 内二次 fault；第二次直接转发默认处置，
+       避免取证环节在已损坏的页上再次 vm_region 卡死。
+       [R316] 旧版是进程级 static：任一线程在 R287/R261 spin 等待窗口关闭时，
+       另一线程只要同时触发一次合法 fault 就会被 ++r158_in>1 误判成递归重入，
+       直接 sigaction(SIG_DFL)+raise(sig) 裸崩、日志毫无征兆 —— 多线程概率性早崩
+       的第二根因。改为 __thread（与本函数 r253_rescues 同款 iOS TLS），
+       同线程递归照拦、跨线程并发互不干扰。 */
+    static __thread volatile sig_atomic_t r158_in = 0;
     /* [R255] 每线程坏跳转自愈计数提到函数顶部，供「栈页/RW数据页」与
        「取指 fault 分支」两处共用一套配额与护栏，避免同一坏跳转换落点后漏网。 */
     static __thread int r253_rescues = 0;
@@ -3081,7 +3086,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
        保证与 PC 加载链逐指令一致、联机状态一致；确认对也计入全局 65536 上限。 */
     struct r269_pair { uintptr_t lr, target; int hits; };
     static struct r269_pair r269_pairs[64];
-    if (__sync_add_and_fetch(&r158_in, 1) > 1) {
+    if (++r158_in > 1) {
         struct sigaction d; memset(&d, 0, sizeof(d));
         d.sa_handler = SIG_DFL; sigaction(sig, &d, NULL); raise(sig);
         return;
@@ -3253,7 +3258,7 @@ static void neb_r158_chained_handler(int sig, siginfo_t *si, void *ucv)
         fflush(g_logfp);
         } /* [R234] r234_show */
     }
-    __sync_sub_and_fetch(&r158_in, 1);   /* 取证完成，恢复正常后可重入 */
+    --r158_in;   /* 取证完成，同线程恢复正常后可重入 */
 
     /* [R260] 顶层确定性坏跳转修复：AOT 现场反汇编定案（UnityFramework.bin 机器码校准）
        R259 真机 46 次坏跳转 LR 全部落在 mono_class_get_checked 的 6 条 bl 下一条：
@@ -6695,7 +6700,9 @@ static void *boot_thread_impl(void *arg) {
              " 把 JIT 执行流改到 LR-4 解出的无关地址，没到 Loading Assets 即崩。\n"
              " R316 在 R270 入口前识别该特征（取指 fault + shared<=1 + prot W无X\n"
              " + max W|X + PC 处合法指令 + PC/SP 不同页），短路跳过坏跳转重定向，\n"
-             " 直接走 R220/R261 等关窗 + 原地重跑：零重定向、零跳过、零伪造、PC 一致。\n");
+             " 直接走 R220/R261 等关窗 + 原地重跑：零重定向、零跳过、零伪造、PC 一致。\n"
+             " 配套修 r158_in 重入哨兵：进程级 static -> __thread，避免一线程等窗口时\n"
+             " 另一线程合法 fault 被误判递归而 SIG_DFL 裸崩。\n");
         hlog("[host][R299] ===== 根因真修：R197 SKIP UnityEngine.Object cctor 致 NativeMethodInfoPtr_* 全 0 =====\n"
              " 真机日志 5895-5896：[R197] SKIP bad-chain cctor UnityEngine.Object\n"
              " (放行会 R195 活锁) -> Il2CppClassPointerStore<UnityEngine.Object>.NativeClassPtr=0\n"
